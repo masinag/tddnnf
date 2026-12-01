@@ -9,13 +9,23 @@ requires-python = ">=3.12"
 dependencies = [
     "pysmt>=0.9.7.dev431",
     "pysdd>=1.0.6",
-    "dd",
+    "dd>=0.6.0",
     "ddnnife>=0.1.0",
     "tlemma-enum @ git+https://github.com/ecivini/tlemmas-enumeration.git@develop",
+    "cmake<4",
+    "ninja>=1.13.2",
+    "z3-solver>=5.4.1.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "ruff>=0.1", "basedpyright", "pre-commit>=3.0"]
+decdnnf = ["decdnnf-rs-py>=0.1.0"]
+dev = [
+    "pytest>=7",
+    "ruff>=0.1",
+    "basedpyright",
+    "pre-commit>=3.0",
+    "decdnnf-rs-py>=0.1.0",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["tddnnf"]
@@ -37,6 +47,7 @@ include = ["tddnnf"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["integration: complete workflows using real lemma enumeration and native backends"]
 
 [build-system]
 requires = ["hatchling"]

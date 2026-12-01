@@ -1,284 +1,304 @@
 # Architecture
 
-`tddnnf` exposes compilation and query interfaces for SMT formulas represented
-with PySMT. During compilation, it combines the input formula with a suitable
-set of theory lemmas, builds a Boolean abstraction of the combined formula, and
-passes that abstraction to a propositional backend. The resulting artifact
-retains the mapping between propositional variables and SMT atoms.
+`tddnnf` is a Python library for compiling SMT formulas into theory-consistent
+d-DNNFs, answering online reasoning queries in polynomial time. It supports both
+general d-DNNFs as well as subcases like OBDDs and SDDs. It implements the
+compilation and querying framework introduced in
+[_"d-DNNF Modulo Theories: A General Framework for Polytime SMT Queries"_](https://doi.org/10.4230/LIPIcs.SAT.2026.25).
 
-The supported targets are d-DNNF through d4, SDD through PySDD, and OBDD
-through CUDD.
+## 1. Motivation and Conceptual Model
 
-The workflow has two stages:
+Online SMT reasoning is computationally expensive because every query requires
+invoking an SMT solver. Knowledge compilation shifts this cost offline by
+translating a quantifier-free SMT formula $\varphi$ into a tractable
+representation that supports answering online SMT queries in polynomial time.
 
-Compilation:
+In the paper's framework, compiling a formula requires three steps:
 
-1. normalize SMT syntax and choose the atoms to retain;
-2. combine the input formula with theory lemmas; and
-3. map SMT atoms to propositional variables and compile the Boolean abstraction.
+1. **Refinement via Theory Lemmas:** Enumerate a set of theory lemmas
+   $\mathit{Cl}$ that rule out theory-inconsistent truth assignments
+   propositionally satisfying either the formula or its negation, depending on
+   the queries one wants the compiled representation to support. These lemmas
+   are then suitably combined with the input formula.
+2. **Boolean Abstraction ($\mathcal{T}2\mathcal{B}$):** Every distinct theory
+   atom in the obtained formula is mapped to a fresh propositional variable,
+   decoupling Boolean structure from theory semantics.
+3. **Propositional Compilation and Projection:** The abstracted formula is
+   compiled into a target language (d-DNNF, SDD, or OBDD), possibly projecting
+   away auxiliary atoms introduced during lemma generation or Tseitin encoding.
 
-Querying:
+Thanks to the theory lemmas, propositional queries on the compiled
+representation are semantically sound in SMT. For example, theory satisfiability
+corresponds to propositional satisfiability, theory validity to propositional
+validity, and so on.
 
-1. normalize queries against the vocabulary stored with the compiled target;
-   and
-2. use a backend-specific propositional query engine to answer them.
+**Architectural Scope:** `tddnnf` intentionally separates **theory-lemma
+enumeration** from **knowledge compilation and querying**. In particular, the
+user generates $\mathcal{T}$-lemmas externally (e.g., via the
+[tlemma_enum](https://github.com/ecivini/tlemmas-enumeration/tree/develop)
+package) and pass them into `tddnnf`. This keeps the core library lean,
+solver-agnostic, and focused on canonicalization, compilation, persistence, and
+querying.
 
-Here, the vocabulary is the target’s `projection_atoms`: the normalized SMT atoms
-selected for projection and available to queries.
+## 2. End-to-End Workflow
 
-## Compilation flow
+The system operates in two distinct phases: **offline compilation** and **online
+querying**.
 
-`CompilationContext` is the public entry point for compilation. It owns the
-PySMT environment and a `NormalizerWalker`, normalizes the input formula at
-construction time, and builds the projection vocabulary.
+```mermaid
+flowchart TB
+    subgraph Offline ["TheoryCompilation"]
+        direction TB
+        In["Formula φ, Lemmas L, Atoms α"] --> Norm["NormalizerWalker"]
+        Norm --> Comb["Combine: φ ∧ L  or  φ ∨ ¬L"]
+        Comb --> Abstr["Abstractor"]
+        Abstr --> Comp["PropCompiler"]
+    end
 
-```python
-context = CompilationContext(phi, project_on=atoms)
-target = context.compile_treduced(D4Compiler, lemmas)
+    Comp --> Target(["TheoryCompiledTarget<br/>circuit · abstractor · retained atoms"])
+
+    subgraph Online ["QuerySession"]
+        direction TB
+        Q["SMT Query"] --> QNorm["NormalizerWalker"]
+        QNorm --> QAbstr["Abstractor"]
+        QAbstr --> Engine["QueryEngine"]
+        Engine --> Ans["Polytime Answer"]
+    end
+
+    Target -.-> QNorm
+    Target -.-> QAbstr
+    Target --> Engine
 ```
 
-When `project_on` is omitted, the projection consists of the atoms in the
-normalized input formula. When supplied, every projection atom is normalized,
-a top-level negation is removed so the vocabulary contains positive atoms, and
-duplicates are removed while preserving their first occurrence.
+### Offline Compilation (`TheoryCompilation`)
 
-Both `compile_treduced()` and `compile_textended()` then:
+`TheoryCompilation` is the orchestrator class responsible for compiling a
+theory-reduced or theory-extended formula that is theory-equivalent to
+$\varphi[\boldsymbol{\alpha}]$. $\varphi[\boldsymbol{\alpha}]$ denotes the SMT
+formula $\varphi$ considered over the set $\boldsymbol{\alpha}$ of atoms, which
+must be a superset of atoms appearing in $\varphi$ and in the queries. All atoms
+are preprocessed and converted into a canonical form.
 
-- normalize every theory lemma in the same environment as the input formula;
-- create a fresh `Abstractor`;
-- construct the requested compiler with that abstractor;
-- pass the normalized formula, lemmas, abstractor, and projection vocabulary to
-  the corresponding builder; and
-- return a `TheoryCompiledTarget` containing the backend artifact, abstraction,
-  and exact projection atoms.
+- **Constructor & Assumptions:** `TheoryCompilation(phi, atoms=None, env=None)`
+  - `phi`: The input quantifier-free PySMT formula $\varphi$.
+  - `atoms`: An optional iterable or tuple of PySMT atoms
+    ($\boldsymbol{\alpha}$). If omitted, defaults to the set of atoms appearing
+    in `phi`.
 
-The compiler receives PySMT formulas directly. Atom abstraction happens inside
-each backend adapter, allowing all backends to share the same builder API.
+    _Assumption:_ `atoms` represents the complete set of atoms of interest,
+    covering all atoms in $\varphi$ as well as any atoms that will appear in
+    subsequent online queries.
 
-## Normalization and projection
+  - `env`: Optional PySMT environment.
+- **Exposed Methods:**
+  - `compile_treduced(compiler, lemmas, computation_logger=None, *, exists_atoms=None, abstractor=None)`:
+    Combines $\varphi$ conjunctionally with theory lemmas $L$ (${\varphi \land
+    \bigwedge_{C \in L} C}$), and compiles the Boolean abstraction of the
+    resulting formula via the supplied propositional `compiler`. Supports
+    optional existential projection over `exists_atoms` ($V$) to eliminate
+    atoms. If supplied, a `computation_logger` dictionary records compilation
+    statistics. An optional `abstractor` reuses an existing atom-to-ID mapping.
 
-The architecture requires theory atoms to be in some canonical forms.
-Compilation and querying must map equivalent theory atoms
-to the same PySMT atom; otherwise, equivalent spellings can produce different
-propositional variables or fail query-vocabulary lookup. For example,
-$x \leq y$ and $x - y \leq 0$ must converge, as must $x \geq 2$ and
-$2x \geq 4$.
+    _Assumption:_ lemmas must rule out all the theory-inconsistent truth
+    assignments over `self.atoms` that propositionally satisfy `self.phi`. If
+    lemmas contain atoms that are not in `self.atoms`, those extra atoms are
+    existentially quantified.
 
-`NormalizerWalker` currently meets this requirement pragmatically by
-round-tripping each theory relation through MathSAT and using the term returned
-by MathSAT's converter as its canonical PySMT representation. Boolean
-connectives are rebuilt from their normalized children; constants, symbols,
-and non-relational theory operators are retained. MathSAT is therefore an
-implementation dependency of the current normalizer, not a fundamental
-requirement of the architecture: another normalizer could replace it if it
-provided the same deterministic, semantics-preserving canonicalization.
+  - `compile_textended(compiler, lemmas, computation_logger=None, *, abstractor=None)`:
+    Combines $\varphi$ disjunctionally with negated theory lemmas $L$ (${\varphi
+    \lor \bigvee_{C \in L} \neg C}$), and compiles the Boolean abstraction of
+    the resulting formula via the supplied propositional `compiler`. If
+    supplied, a `computation_logger` dictionary records compilation statistics.
+    An optional `abstractor` reuses an existing atom-to-ID mapping.
 
-Normalization occurs at both boundaries:
+    _Assumption:_ lemmas must rule out all the theory-inconsistent truth
+    assignments over `self.atoms` that propositionally satisfy `Not(self.phi)`.
+    If lemmas contain atoms that are not in `self.atoms`, those extra atoms are
+    universally quantified.
 
-- `CompilationContext` normalizes the input formula, projection atoms, and
-  lemmas before compilation.
-- `QueryContext` normalizes query literals, clauses, and cubes before handing
-  them to a backend query engine.
+  - Context manager support (`with TheoryCompilation(...) as comp:`):
+    Automatically manages internal resource cleanup and safe state transitions
+    upon exit.
 
-Here, the _compiled formula_ is the Boolean abstraction of the
-strategy-specific combination of the normalized input formula and normalized
-theory lemmas: their conjunction for T-reduced compilation, or the input
-formula disjoined with the negated lemmas for T-extended compilation.
-Valid projection vocabularies contain only atoms occurring in the normalized
-input formula or in the supplied theory lemmas. The ordered
-`projection_atoms` list stored in `TheoryCompiledTarget` is the authoritative
-query vocabulary. Atoms from the input formula or lemmas that are not requested
-are existentially quantified away, and backend query engines reject query atoms
-outside this list.
+- **What it Produces:** A `TheoryCompiledTarget` instance, containing the
+  compiled Boolean circuit, an `Abstractor` with the abstraction mapping, and
+  the set of retained atoms $\boldsymbol{\alpha}\setminus V$, where $V$ is the
+  set `exists_atoms` supplied to `compile_treduced`.
 
-Query-only theory atoms need not occur in the input formula, but they must occur
-in the supplied lemmas. Include such atoms in `compilation.project_on` and pass
-the complete projection vocabulary to the external lemma enumerator as
-`atoms=compilation.project_on`. For T-reduced compilation, enumerate over
-`compilation.phi`; for T-extended compilation, enumerate over
-`Not(compilation.phi)`. This ensures that every query-only theory atom can occur
-in the generated lemmas before those lemmas are supplied to compilation.
+### Online Querying (`QuerySession`)
 
-## Abstraction and compiled containers
+`QuerySession` manages the runtime querying interaction. It normalizes and
+abstracts queries to match the compiled target vocabulary, and evaluates them in
+polynomial time by means of a pluggable query engine.
 
-`Abstractor` maintains a bidirectional mapping between SMT atoms and positive
-integer IDs. `get_id()` assigns IDs consecutively on first use, while
-`get_atom()` performs the reverse lookup. `var_count` reports the number of
-mapped atoms and `max_var` reports the largest assigned ID.
+- **Constructor & Assumptions:** `QuerySession(theory_target, engine_type)`
+  - `theory_target`: A compiled `TheoryCompiledTarget`.
+  - `engine_type`: A `QueryEngine` subclass (such as `DdnnifeEngine`,
+    `DecdnnfRsEngine`, `PySddEngine`, or `CuddEngine`).
 
-The mapping can be serialized with `to_dict()`. Each atom is encoded as a
-standalone SMT-LIB script and associated with its integer ID. `from_dict()`
-parses those scripts in a supplied PySMT environment, or the global environment
-when none is supplied.
+  _Assumption:_ Since queries are reduced to their propositional counterpart,
+  the user must be aware that their SMT-level soundness depends on the
+  characteristics of the supplied `theory_target`. In particular, some queries
+  are SMT-sound only for theory-reduced or theory-extended targets. Furthermore,
+  all query inputs are assumed to reference atoms belonging to
+  `theory_target.atoms`.
 
-`TheoryCompiledTarget[T_Target]` binds three values that must travel together:
+- **Exposed Methods:**
+  - `is_satisfiable(assumptions=None)`: Checks whether the given theory literals
+    are consistent with the compiled target.
+  - `count_truth_assignments(assumptions=None)`: Computes the number of
+    satisfying truth assignments under optional conditioning assumptions.
+  - `is_valid()`: Checks validity of the target under assumptions.
+  - `entails_clause(clause)`: Determines whether conditioning assumptions entail
+    a disjunctive theory clause.
+  - `is_implicant(cube)`: Checks whether a conjunctive cube is an implicant.
+  - `enumerate_truth_assignments()`: Returns a generator yielding total
+    assignments over `theory_target.atoms` satisfying the target.
+  - Context manager support (`with QuerySession(target, Engine) as session:`):
+    Automatically tracks active generators and ensures robust lifecycle cleanup
+    of engines and normalizers upon exit.
+- **What it Produces:** Query answers computed in polynomial time relative to
+  the size of the compiled circuit.
 
-- `target`: the backend-specific compiled DAG;
-- `abstr`: its SMT-atom-to-integer mapping; and
-- `projection_atoms`: the ordered, externally visible vocabulary.
+```python
+from tddnnf import QuerySession, TheoryCompilation
+from tddnnf.compilation import D4Compiler
+from tddnnf.queries import DdnnifeEngine
 
-Its `to_pysmt()` method delegates DAG reconstruction to the backend target while
-supplying the stored abstraction and a `FormulaManager`.
+with TheoryCompilation(phi, atoms=atoms) as comp:
+    target = comp.compile_treduced(D4Compiler(), lemmas)
 
-## Compilation strategies
+with QuerySession(target, DdnnifeEngine) as session:
+    if session.is_satisfiable([assumption]):
+        count = session.count_truth_assignments()
+```
 
-Builders combine already-normalized inputs and delegate propositional
-compilation. They do not implement backend-specific translation.
+## 3. Core Subsystems and Invariants
 
-### T-reduced
+### Canonical Atom Normalization (`core/normalizer.py`)
 
-`TReducedBuilder` compiles
+A core requirement of the architecture is **syntactic normalization**:
+mathematically equivalent theory atoms (such as $x \le y$ and $x - y \le 0$, or
+$x \ge 2$ and $2x \ge 4$) must map to the exact same PySMT `FNode` during both
+compilation and querying. Without normalization, equivalent atoms would receive
+distinct Boolean variable IDs or fail vocabulary lookup at query time.
 
-$$
-\varphi \land \bigwedge_{C \in \mathit{Cl}} C.
-$$
+`NormalizerWalker` achieves this by traversing formulas with `DagWalker`
+memoization, rebuilding Boolean connectives, and exploting `MathSAT` to obtain a
+deterministic canonical `FNode`. While MathSAT backs the current normalizer, any
+deterministic, semantics-preserving normalizer can substitute for it.
 
-Its lemmas $\mathit{Cl}$ rule out theory-inconsistent propositional
-assignments satisfying $\varphi$.
+### Bidirectional Abstraction (`core/abstraction.py`)
 
-### T-extended
+`Abstractor` implements the $\mathcal{T}2\mathcal{B}$ mapping from atoms to
+their Boolean abstraction: here atoms are PySMT's `FNodes` and the Boolean
+abstraction is a positive integer ID (`1..N`).
 
-`TExtendedBuilder` compiles
+- **Append-Only Registration:** New atoms receive sequential IDs above the
+  current maximum. Existing `Abstractor` instances can be passed across multiple
+  compilations (`abstractor=...`), allowing targets to share variable IDs
+  without invalidating earlier artifacts.
 
-$$
-\varphi \lor \bigvee_{C \in \mathit{Cl}} \neg C.
-$$
+- **Query Vocabulary Isolation:** Because an `Abstractor` may grow across
+  compilations, and because theory compilation can forget atoms (via
+  `exists_atoms` or auxiliary lemma atoms), each `TheoryCompiledTarget` stores
+  its own immutable tuple of retained `atoms`. Query engines validate inputs
+  against `target.atoms`, ensuring forgotten or unrelated variables never leak
+  into counts or model enumerations.
 
-Its lemmas $\mathit{Cl}$ rule out theory-consistent propositional assignments
-satisfying $\neg\varphi$.
+### Persistence (`core/persistence.py`)
 
-Each builder records the requested projection list in the returned container.
-When a builder is used directly without `project_on`, it derives the projection
-from every atom in the combined formula and orders those atoms by abstraction
-ID.
+`TheoryCompiledTarget.save(directory)` writes a self-contained, versioned
+artifact directory containing:
 
-## Propositional backends
+1. `abstraction.json` - SMT-LIB scripts for each mapped atom, their integer IDs,
+   and the ordered `atom_ids` tuple.
 
-### d-DNNF: d4
+2. `metadata.json` — Schema version (`1`), representation tag (`ddnnf`, `sdd`,
+   or `obdd`), codec name, and structural metadata (such as variable counts and
+   ID remappings).
 
-`D4Compiler` translates a PySMT Boolean skeleton to BC-S1.2 circuit syntax with
-`BCS12Walker`, invokes the bundled d4 executable, and stores the emitted NNF in
-`D4CompiledTarget`. Projected abstraction IDs are remapped to d4's dense output
-variable range. Constant results are represented directly as `t 1` or `f 1`.
+3. **Native Payload** — Backend-specific circuit files (`circuit.nnf` for d4;
+   `circuit.sdd` and `circuit.vtree` for PySDD; `circuit.dddmp` with saved
+   variable ordering for CUDD).
 
-`D4CompiledTarget` exposes the NNF text, projected variable count, and ID
-remapping. It uses `ddnnife` for DAG statistics, while its own NNF parser
-reconstructs a PySMT formula.
+`TheoryCompiledTarget.load(directory, target_type, env=None)` delegates payload
+restoration to the target class and reconstructs the `Abstractor` and projection
+tuple inside `env`.
 
-### SDD: PySDD
+### Propositional Backends (`compilation/`)
 
-`SddCompiler` uses `SddWalker` to build an SDD through recursive Boolean apply.
-It creates a balanced vtree by default, enables automatic garbage collection
-and minimization, and existentially quantifies non-projection variables after
-translation.
+Compilers implement the `PropCompiler` protocol
+(`compile(formula, abstractor, *, all_atoms, exists_atoms, forall_atoms, computation_logger)`):
 
-`SddCompiledTarget` retains the `SddNode` root and `SddManager`. It provides DAG
-statistics and reconstructs decision nodes as disjunctions of prime/sub
-conjunctions.
+- **d-DNNF (`compilation/d4.py`, `compilation/cnf.py`):** `D4Compiler` invokes
+  the bundled `d4` binary (`bin/d4.bin`, fetched via `install_bin.py`). It
+  supports circuit mode (`BC-S1.2`) and DIMACS CNF mode (using an isolated Z3
+  tactic for Tseitin conversion in `cnf.py` that never invokes Z3's theory
+  simplifier). Tseitin auxiliary variables are existentially projected out. Note
+  that `d4` supports existential projection only; universal projection raises
+  `NotImplementedError`.
 
-### OBDD: CUDD
+- **SDD (`compilation/pysdd.py`):** `PySddCompiler` recursively constructs a
+  Sentential Decision Diagram via `PySddWalker` over a configurable vtree
+  (`balanced` by default) and applies native existential or universal
+  forgetting.
 
-`BddCompiler` uses `BddWalker` to translate the Boolean skeleton into a CUDD BDD
-and existentially quantifies non-projection variables after translation.
+- **OBDD (`compilation/cudd.py`):** `CuddCompiler` builds a Reduced Ordered
+  Binary Decision Diagram via `CuddWalker` and applies native existential or
+  universal quantification.
 
-`BddCompiledTarget` retains the CUDD `Function` root and `BDD` manager. It
-reports reachable-node and edge counts and reconstructs each decision as an
-if-then-else expansion over its SMT atom.
+### Query Engines (`queries/`)
 
-## Queries
+All engines implement the `QueryEngine` protocol exposing six polynomial-time
+operations: `is_satisfiable`, `count_truth_assignments`, `is_valid`,
+`entails_clause`, `is_implicant`, and `enumerate_truth_assignments`:
 
-Each backend has a matching query engine: `D4Engine`, `SddEngine`, and
-`BddEngine`. All implement the `QueryEngine` protocol:
+- **d-DNNF Engines (`queries/ddnnf_engine.py`, `queries/ddnnife_engine.py`,
+  `queries/decdnnf_rs_engine.py`):** `GenericDdnnfEngine` provides shared
+  variable-remapping, conditioning, and counting logic for `D4CompiledTarget`,
+  backed by either the `ddnnife` (`DdnnifeEngine`) or `decdnnf_rs`
+  (`DecDnnfRsEngine`) native bindings. Validity and implicant checks are derived
+  natively via model counts on conditioned circuits.
 
-- `is_satisfiable(assumptions=None)` checks satisfiability, optionally under a
-  list of literals;
-- `count_truth_assignments(assumptions=None)` counts total assignments over the
-  projection vocabulary;
-- `is_valid()` checks whether every projected assignment satisfies the target;
-- `entails_clause(query_clause)` checks clausal entailment;
-- `is_implicant(query_cube)` checks whether a cube implies the target; and
-- `enumerate_truth_assignments()` yields total dictionaries from projection
-  atoms to Boolean values.
+- **SDD & OBDD Engines (`queries/pysdd_engine.py`, `queries/cudd_engine.py`):**
+  `PySddEngine` and `CuddEngine` perform conditioning, validity, and model
+  counting directly on the underlying native SDD/CUDD managers, deduplicating
+  forgotten dimensions during enumeration.
 
-Engines account for forgotten variables when counting and fill missing or
-unused projected variables during enumeration. Contradictory assumptions yield
-no models.
+## 4. Package Structure and Dependencies
 
-Backend engines operate on the target's exact atom objects. To make public
-queries robust to equivalent SMT syntax, construct a `QueryContext` from the
-compiled container and call `wrap_queries(engine)`. The resulting
-`NormalizingQueryEngine` aligns assumptions, clauses, and cubes before
-delegation.
+Dependencies flow strictly downward from queries to compilation to core
+utilities (`queries -> compilation -> core`). The compilation layer never
+imports from `queries`, and native backend codecs are encapsulated within their
+respective modules.
 
-`QueryContext` indexes every projection atom by its positive canonical form and
-tracks polarity separately. It rejects ambiguous projection vocabularies whose
-distinct atoms normalize to the same form. Query atoms absent from the index
-raise `ValueError`; matching atoms are replaced with the exact objects stored in
-the target, with polarity preserved.
-
-## Persistence and reconstruction
-
-`TheoryCompiledTarget.save(directory)` creates a directory and writes
-`abstraction.json`, containing the SMT-LIB abstraction map and the ordered list
-of projection atom IDs. It then delegates backend persistence to `target.save()`.
-
-Backend files are:
-
-| Target              | Circuit file    | `metadata.json` contents                       |
-| ------------------- | --------------- | ---------------------------------------------- |
-| `D4CompiledTarget`  | `circuit.nnf`   | variable count and abstraction-to-d4 remapping |
-| `SddCompiledTarget` | `circuit.sdd`   | PySDD manager variable count                   |
-| `BddCompiledTarget` | `circuit.dddmp` | CUDD manager variable count                    |
-
-`TheoryCompiledTarget.load(directory, target_type, env=None)` reverses this
-process: it reconstructs the `Abstractor`, asks `target_type.load()` to restore
-the backend artifact, resolves projection IDs back to SMT atoms, and returns the
-complete container. Supplying the intended PySMT environment keeps restored
-atoms in the same formula manager as the caller.
-
-## Protocols and instrumentation
-
-`core/interfaces.py` defines structural protocols rather than a shared backend
-base class:
-
-- `PropCompiledTarget` requires `dag_size()`, `save()`, `load()`, and
-  `to_pysmt()`;
-- `PropCompiler[T]` requires construction with an `Abstractor` and a
-  `compile(formula, project_on=None)` method; and
-- `QueryEngine[T]` defines the six query operations listed above.
-
-`DagSize` is the common immutable result for target size metrics, reporting
-reachable vertices and child-reference edges.
-
-Builders and compilers can receive a shared `dict[str, object]` as
-`computation_logger`. `StatsCollector` makes logging optional, accumulates
-wall-clock durations, and records counts such as lemmas, atoms, and projection
-variables. d4 additionally reports time spent registering atoms, writing the
-input circuit, and running the external compiler.
-
-## Package layout
-
-```text
+```
 tddnnf/
-├── context.py                  # CompilationContext and QueryContext
+├── __init__.py                 # Public exports: TheoryCompilation, TheoryCompiledTarget, QuerySession
+├── install_bin.py              # Helper script to install external compiler binaries
+├── bin/
+│   └── d4.bin                  # Bundled d4 d-DNNF compiler executable
 ├── core/
-│   ├── abstraction.py         # Abstractor mapping and serialization
-│   ├── containers.py          # TheoryCompiledTarget
-│   ├── interfaces.py          # Backend and query protocols, DagSize
-│   ├── pysmt_utils.py         # Atom, clause, cube, and assumption helpers
-│   └── stats_collector.py     # Optional timing and count instrumentation
-├── normalization/
-│   └── normalizer.py          # MathSAT-backed NormalizerWalker
-├── builders/
-│   ├── reduced.py             # TReducedBuilder
-│   └── extended.py            # TExtendedBuilder
-├── compilers/
-│   ├── d4.py                  # d4/d-DNNF compiler and target
-│   ├── pysdd.py               # PySDD compiler and target
-│   └── cudd.py                # CUDD OBDD compiler and target
+│   ├── abstraction.py          # Bidirectional SMT-atom ↔ integer ID mapping & serialization
+│   ├── normalizer.py           # MathSAT-backed canonicalization (NormalizerWalker)
+│   ├── persistence.py          # Versioned metadata & atomic directory save/load helpers
+│   ├── pysmt_utils.py          # Atom, literal, clause, and cube validation/helpers
+│   └── stats_collector.py      # Optional timing and count instrumentation
+├── compilation/
+│   ├── theory_compilation.py   # TheoryCompilation orchestrator (T-reduced / T-extended)
+│   ├── compiler.py             # PropCompiler protocol definition
+│   ├── targets.py              # PropCompiledTarget protocol, TheoryCompiledTarget, DagSize
+│   ├── cnf.py                  # Isolated Z3-based propositional Tseitin CNF converter
+│   ├── d4.py                   # D4Compiler and D4CompiledTarget
+│   ├── pysdd.py                # PySddCompiler and PySddCompiledTarget
+│   └── cudd.py                 # CuddCompiler and CuddCompiledTarget
 └── queries/
-    ├── normalizing.py         # NormalizingQueryEngine adapter
-    ├── d4_engine.py           # d-DNNF queries through ddnnife
-    ├── sdd_engine.py          # SDD queries
-    └── bdd_engine.py          # OBDD queries
+    ├── query_session.py        # QuerySession: query normalization, validation, and lifecycle
+    ├── engine.py               # QueryEngine protocol definition
+    ├── ddnnf_engine.py         # Shared base engine for d-DNNF targets
+    ├── ddnnife_engine.py       # d-DNNF query engine backed by ddnnife
+    ├── decdnnf_rs_engine.py    # d-DNNF query engine backed by decdnnf_rs
+    ├── pysdd_engine.py         # SDD query engine backed by PySDD
+    └── cudd_engine.py          # OBDD query engine backed by CUDD
 ```

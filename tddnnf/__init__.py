@@ -1,3 +1,4 @@
-from tddnnf.context import CompilationContext, QueryContext
+from tddnnf.compilation import TheoryCompilation, TheoryCompiledTarget
+from tddnnf.queries import QuerySession
 
-__all__ = ["CompilationContext", "QueryContext"]
+__all__ = ["TheoryCompilation", "TheoryCompiledTarget", "QuerySession"]
