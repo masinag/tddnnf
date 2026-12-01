@@ -91,22 +91,25 @@ are preprocessed and converted into a canonical form.
 
   - `env`: Optional PySMT environment.
 - **Exposed Methods:**
-  - `compile_treduced(compiler, lemmas, *, exists_atoms=None)`: Combines
-    $\varphi$ conjunctionally with theory lemmas $L$ (${\varphi \land
+  - `compile_treduced(compiler, lemmas, computation_logger=None, *, exists_atoms=None, abstractor=None)`:
+    Combines $\varphi$ conjunctionally with theory lemmas $L$ (${\varphi \land
     \bigwedge_{C \in L} C}$), and compiles the Boolean abstraction of the
     resulting formula via the supplied propositional `compiler`. Supports
     optional existential projection over `exists_atoms` ($V$) to eliminate
-    atoms.
+    atoms. If supplied, a `computation_logger` dictionary records compilation
+    statistics. An optional `abstractor` reuses an existing atom-to-ID mapping.
 
     _Assumption:_ lemmas must rule out all the theory-inconsistent truth
     assignments over `self.atoms` that propositionally satisfy `self.phi`. If
     lemmas contain atoms that are not in `self.atoms`, those extra atoms are
     existentially quantified.
 
-  - `compile_textended(compiler, lemmas)`: Combines $\varphi$ disjunctionally
-    with negated theory lemmas $L$ (${\varphi \lor \bigvee_{C \in L} \neg C}$),
-    and compiles the Boolean abstraction of the resulting formula via the
-    supplied propositional `compiler`.
+  - `compile_textended(compiler, lemmas, computation_logger=None, *, abstractor=None)`:
+    Combines $\varphi$ disjunctionally with negated theory lemmas $L$ (${\varphi
+    \lor \bigvee_{C \in L} \neg C}$), and compiles the Boolean abstraction of
+    the resulting formula via the supplied propositional `compiler`. If
+    supplied, a `computation_logger` dictionary records compilation statistics.
+    An optional `abstractor` reuses an existing atom-to-ID mapping.
 
     _Assumption:_ lemmas must rule out all the theory-inconsistent truth
     assignments over `self.atoms` that propositionally satisfy `Not(self.phi)`.
@@ -141,18 +144,16 @@ polynomial time by means of a pluggable query engine.
   `theory_target.atoms`.
 
 - **Exposed Methods:**
-  - `is_satisfiable(assumptions)`: Checks whether the given theory literals are
-    consistent with the compiled target.
+  - `is_satisfiable(assumptions=None)`: Checks whether the given theory literals
+    are consistent with the compiled target.
   - `count_truth_assignments(assumptions=None)`: Computes the number of
     satisfying truth assignments under optional conditioning assumptions.
-  - `is_valid(assumptions=None)`: Checks validity of the target under
-    assumptions.
-  - `entails_clause(clause, assumptions=None)`: Determines whether conditioning
-    assumptions entail a disjunctive theory clause.
-  - `is_implicant(cube, assumptions=None)`: Checks whether a conjunctive cube is
-    an implicant.
-  - `enumerate_truth_assignments(assumptions=None)`: Returns a generator
-    yielding total assignments over `theory_target.atoms` satisfying the target.
+  - `is_valid()`: Checks validity of the target under assumptions.
+  - `entails_clause(clause)`: Determines whether conditioning assumptions entail
+    a disjunctive theory clause.
+  - `is_implicant(cube)`: Checks whether a conjunctive cube is an implicant.
+  - `enumerate_truth_assignments()`: Returns a generator yielding total
+    assignments over `theory_target.atoms` satisfying the target.
   - Context manager support (`with QuerySession(target, Engine) as session:`):
     Automatically tracks active generators and ensures robust lifecycle cleanup
     of engines and normalizers upon exit.
@@ -254,10 +255,10 @@ operations: `is_satisfiable`, `count_truth_assignments`, `is_valid`,
 `entails_clause`, `is_implicant`, and `enumerate_truth_assignments`:
 
 - **d-DNNF Engines (`queries/ddnnf_engine.py`, `queries/ddnnife_engine.py`,
-  `queries/decdnnf_rs_engine.py`):** `DdnnfEngine` provides shared
+  `queries/decdnnf_rs_engine.py`):** `GenericDdnnfEngine` provides shared
   variable-remapping, conditioning, and counting logic for `D4CompiledTarget`,
   backed by either the `ddnnife` (`DdnnifeEngine`) or `decdnnf_rs`
-  (`DecdnnfRsEngine`) native bindings. Validity and implicant checks are derived
+  (`DecDnnfRsEngine`) native bindings. Validity and implicant checks are derived
   natively via model counts on conditioned circuits.
 
 - **SDD & OBDD Engines (`queries/pysdd_engine.py`, `queries/cudd_engine.py`):**
