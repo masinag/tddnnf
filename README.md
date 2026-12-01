@@ -140,7 +140,7 @@ See the [`examples/`](examples/) directory for more examples.
 ## Available components
 
 We refer to [ARCHITECTURE.md](ARCHITECTURE.md) for a more exhaustive explanation
-of the package structure and functionalities.
+of the package structure, components and functionalities, and their interaction.
 
 ### Compilation backends
 
