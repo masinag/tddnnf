@@ -1,6 +1,6 @@
 [project]
 name = "tddnnf"
-version = "0.1.0"
+version = "1.0.0"
 description = "A Python framework for Knowledge Compilation Modulo Theories"
 readme = "README.md"
 license = { file = "LICENSE" }
