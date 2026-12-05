@@ -10,6 +10,7 @@ from pysmt.typing import BOOL
 from pysmt.walkers import DagWalker, handles
 
 from tddnnf.compilation.compiler import PropCompiler
+from tddnnf.compilation.d4 import D4CompiledTarget
 from tddnnf.compilation.targets import DagSize, PropCompiledTarget
 from tddnnf.core.abstraction import Abstractor
 from tddnnf.core.persistence import read_metadata, saving_to, write_metadata
@@ -50,6 +51,33 @@ class CuddCompiledTarget(PropCompiledTarget):
             stack.append(node.low)
 
         return DagSize(vertices=int(self._root.dag_size), edges=edges)
+
+    def to_d4target(self) -> D4CompiledTarget:
+        """Encode the signed BDD as d4 decisions over its support in CUDD level order."""
+        order = sorted(self.root.support, key=self.manager.level_of_var)
+        variable_ids = {name: index for index, name in enumerate(order, 1)}
+        node_ids = {self.root: 1}
+        pending = [self.root]
+        lines: list[str] = []
+        while pending:
+            node = pending.pop()
+            source = node_ids[node]
+            if node.var is None:
+                lines.append(f"{'f' if node.negated else 't'} {source} 0")
+                continue
+            lines.append(f"o {source} 0")
+            variable = variable_ids[node.var]
+            for child, literal in ((node.low, -variable), (node.high, variable)):
+                # CUDD exposes the regular node's children even for a complemented reference.
+                if node.negated:
+                    child = ~child
+                if child not in node_ids:
+                    node_ids[child] = len(node_ids) + 1
+                    pending.append(child)
+                lines.append(f"{source} {node_ids[child]} {literal} 0")
+
+        remapping = {int(name[1:]): index for name, index in variable_ids.items()}
+        return D4CompiledTarget("\n".join(lines) + "\n", len(order), remapping)
 
     def save(self, directory: Path) -> None:
         with saving_to(directory) as temporary_directory:
