@@ -14,6 +14,7 @@ from pysmt.typing import BOOL
 from pysmt.walkers import DagWalker, handles
 
 from tddnnf.compilation.compiler import PropCompiler
+from tddnnf.compilation.d4 import D4CompiledTarget
 from tddnnf.compilation.targets import DagSize, PropCompiledTarget
 from tddnnf.core.abstraction import Abstractor
 from tddnnf.core.persistence import read_metadata, saving_to, write_metadata
@@ -61,6 +62,46 @@ class PySddCompiledTarget(PropCompiledTarget):
                     stack.append(sub)
 
         return DagSize(vertices=len(seen), edges=edges)
+
+    def to_d4target(self) -> D4CompiledTarget:
+        """Emit each SDD decision as a disjunction of decomposable prime/sub conjunctions."""
+        declarations: list[str] = []
+        edges: list[str] = []
+        node_ids: dict[int, int] = {}
+        pending: list[SddNode] = []
+        variable_ids: dict[int, int] = {}
+        atoms = {native: atom for atom, native in self.remapping.items()}
+
+        def declare(kind: str) -> int:
+            index = len(declarations) + 1
+            declarations.append(f"{kind} {index} 0")
+            return index
+
+        def visit(node: SddNode) -> int:
+            if node.id not in node_ids:
+                kind = "t" if node.is_true() else "f" if node.is_false() else "o"
+                node_ids[node.id] = declare(kind)
+                pending.append(node)
+            return node_ids[node.id]
+
+        visit(self.root)
+        while pending:
+            node = pending.pop()
+            source = node_ids[node.id]
+            if node.is_literal():
+                literal = node.literal
+                atom = atoms[abs(literal)]
+                variable = variable_ids.setdefault(atom, len(variable_ids) + 1)
+                # literals are represented by an OR node with a single TRUE child and the literal propagated.
+                edges.append(f"{source} {visit(self.manager.true())} {variable if literal > 0 else -variable} 0")
+            elif node.is_decision():
+                for prime, sub in node.elements():
+                    term = declare("a")
+                    edges.append(f"{source} {term} 0")
+                    edges.append(f"{term} {visit(prime)} 0")
+                    edges.append(f"{term} {visit(sub)} 0")
+
+        return D4CompiledTarget("\n".join([*declarations, *edges, ""]), len(variable_ids), variable_ids)
 
     def to_pysmt(self, abstr: Abstractor, mgr: FormulaManager) -> FNode:
         memo: dict[int, FNode] = {}
