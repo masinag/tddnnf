@@ -7,7 +7,7 @@ license = { file = "LICENSE" }
 authors = [{ name = "Gabriele Masina" }]
 requires-python = ">=3.12"
 dependencies = [
-    "pysmt>=0.9.7.dev431",
+    "pysmt>=0.10.0",
     "pysdd>=1.0.6",
     "dd>=0.6.0",
     "ddnnife>=0.1.0",

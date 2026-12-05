@@ -366,14 +366,14 @@ wheels = [
 
 [[package]]
 name = "pysmt"
-version = "0.9.7.dev492"
+version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "setuptools" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b9/bf/67eeaf4914f9378c71b2de050a85a7ebe346792b3b9016418d0092d52158/pysmt-0.9.7.dev492.tar.gz", hash = "sha256:6e39acae3f6f420d5b4501113b967f44065eaf0a6943d3109fe0b047acf15f1a", size = 320458, upload-time = "2026-11-19T12:44:14.207Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/66/a8/8869a89a225a79f6791cb9c93c95e4fe852b7109032dbc1979e52b166c81/pysmt-0.10.0.tar.gz", hash = "sha256:d724046f9ae88f2d569bf8306931887d2a6124caffb4942e6204b529f0194684", size = 322848, upload-time = "2026-11-21T21:08:07.306Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b0/6a/44f182a993ea2b066b628c58c1be03314f419afc70ae9a9b08e2e42e14da/pysmt-0.9.7.dev492-py2.py3-none-any.whl", hash = "sha256:8cf8fea840d2c0ebc91d695568722635f86bb67fa72247b89bb1416aff8263f9", size = 395286, upload-time = "2026-11-19T12:44:12.879Z" },
+    { url = "https://files.pythonhosted.org/packages/56/7c/0f1720c4650625f91c593eb913d932bec2aa76787137d1f72fccce802d77/pysmt-0.10.0-py3-none-any.whl", hash = "sha256:f921cef2f54f0349587d4011c041a214653bd23625fceed961e3f52c6e76ebbf", size = 395167, upload-time = "2026-11-21T21:08:05.941Z" },
 ]
 
 [[package]]
@@ -486,7 +486,7 @@ wheels = [
 
 [[package]]
 name = "tddnnf"
-version = "0.1.0"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "cmake" },
@@ -522,7 +522,7 @@ requires-dist = [
     { name = "ninja", specifier = ">=1.13.2" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.0" },
     { name = "pysdd", specifier = ">=1.0.6" },
-    { name = "pysmt", specifier = ">=0.9.7.dev431" },
+    { name = "pysmt", specifier = ">=0.10.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.1" },
     { name = "tlemma-enum", git = "https://github.com/ecivini/tlemmas-enumeration.git?rev=develop" },
