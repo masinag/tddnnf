@@ -112,7 +112,8 @@ class TheoryCompilation:
             lemmas: Set of theory-lemmas that must rule out the theory-inconsistent truth assignments over `self.atoms`
                 that propositionally satisfy `self.phi`.
             computation_logger: Dictionary where to store compilation statistics.
-            exists_atoms: Set of atoms to existentially quantify during compilation.
+            exists_atoms: Atoms to pass to the compiler for elimination in first-occurrence order, followed by
+                lemma-only atoms in ascending node-ID order.
             abstractor: Mapping between atoms and indices.
 
         Returns:
@@ -163,10 +164,10 @@ class TheoryCompilation:
             raise ValueError("Abstraction must belong to the selected environment")
         if exists_atoms and extended:
             raise ValueError("Existential quantification for theory-extended formulas is currently unsupported")
-        exists_atoms_set = set(exists_atoms or ())
-        if not exists_atoms_set.issubset(self.atoms):
+        requested_atoms = dict.fromkeys(exists_atoms or ())
+        if requested_atoms.keys() - self.atoms:
             raise ValueError("The set of atoms to existentially quantify must be a subset of the compilation atoms")
-        retained_atoms = tuple(atom for atom in self.atoms if atom not in exists_atoms_set)
+        retained_atoms = tuple(atom for atom in self.atoms if atom not in requested_atoms)
         normalized_lemmas = [self.normalize(lemma) for lemma in lemmas]
         stats = StatsCollector(computation_logger)
         with stats.track_time("build_time"):
@@ -178,9 +179,9 @@ class TheoryCompilation:
             )
             if abstractor is None:
                 abstractor = Abstractor()
-            extra_atoms_in_lemmas = self._get_atoms(combined) - set(self.atoms)
-            quantified = tuple(sorted(exists_atoms_set | extra_atoms_in_lemmas, key=FNode.node_id))
-            all_atoms = (*self.atoms, *sorted(extra_atoms_in_lemmas, key=FNode.node_id))
+            extra_atoms_in_lemmas = sorted(self._get_atoms(combined) - set(self.atoms), key=FNode.node_id)
+            quantified = (*requested_atoms, *extra_atoms_in_lemmas)
+            all_atoms = (*self.atoms, *extra_atoms_in_lemmas)
             for atom in all_atoms:
                 abstractor.get_id(atom)
             artifact = compiler.compile(

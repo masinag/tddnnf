@@ -134,26 +134,28 @@ def test_reduced_compilation_preserves_and_extends_supplied_sparse_abstraction(e
 
 def test_reduced_projection_combines_requested_and_lemma_atoms_without_changing_session(env: Environment):
     mgr = env.formula_manager
-    p, q, generated = (mgr.Symbol(name) for name in ("p", "q", "generated"))
+    p, q, r, first, second = (mgr.Symbol(name) for name in ("p", "q", "r", "first", "second"))
     compiler = Mock(spec=PropCompiler)
     compiler.compile.return_value = Mock(spec=PropCompiledTarget)
     stats = {}
-    with TheoryCompilation(mgr.And(p, q), atoms=[q, p], env=env) as compilation:
-        result = compilation.compile_treduced(compiler, [generated], stats, exists_atoms=[q])
-        compiler.compile.assert_called_once_with(
-            mgr.And(compilation.phi, generated),
-            result.abstr,
-            all_atoms=(q, p, generated),
-            exists_atoms=(q, generated),
-            forall_atoms=(),
-            computation_logger=stats,
-        )
-        assert result.atoms == (p,)
-        assert stats["n_projection_atoms"] == 1
-        assert compilation.atoms == (q, p)
+    with TheoryCompilation(mgr.And(p, q), atoms=[q, r, p], env=env) as compilation:
+        for x, y in ((q, p), (p, q)):
+            result = compilation.compile_treduced(compiler, [second, first], stats, exists_atoms=[x, y, x])
+            compiler.compile.assert_called_with(
+                mgr.And(compilation.phi, second, first),
+                result.abstr,
+                all_atoms=(q, r, p, first, second),
+                exists_atoms=(x, y, first, second),
+                forall_atoms=(),
+                computation_logger=stats,
+            )
+            assert dict(result.abstr.id_to_atom) == {1: q, 2: r, 3: p, 4: first, 5: second}
+            assert result.atoms == (r,)
+            assert stats["n_projection_atoms"] == 1
+        assert compilation.atoms == (q, r, p)
         unprojected = compilation.compile_treduced(compiler, [], stats)
-        assert unprojected.atoms == (q, p)
-        assert stats["n_projection_atoms"] == 2
+        assert unprojected.atoms == (q, r, p)
+        assert stats["n_projection_atoms"] == 3
 
 
 def test_reduced_projection_rejects_undeclared_atoms_before_backend_compilation(env: Environment):
