@@ -7,7 +7,7 @@ import pytest
 from pysmt.environment import Environment
 from pysmt.shortcuts import And, Symbol
 
-from tddnnf.compilation.d4 import D4CompiledTarget, D4Compiler
+from tddnnf.compilation.d4 import D4CompiledTarget, D4Compiler, D4Node
 from tddnnf.compilation.targets import DagSize
 from tddnnf.core.abstraction import Abstractor
 
@@ -71,7 +71,10 @@ def test_d4_target_walks_shared_child_once(env: Environment):
     mgr = env.formula_manager
     p, q = mgr.Symbol("p"), mgr.Symbol("q")
 
-    assert [ref for ref, _ in target._walk_nodes()] == [2, 1]
+    assert list(target.walk_nodes()) == [
+        (2, D4Node("t", [])),
+        (1, D4Node("o", [(2, [1, -2]), (2, [-1, 2])])),
+    ]
     assert target.dag_size() == DagSize(2, 2)
     assert target.to_pysmt(Abstractor({7: q, 9: p}), mgr) == mgr.Or(
         mgr.And(mgr.TRUE(), p, mgr.Not(q)), mgr.And(mgr.TRUE(), mgr.Not(p), q)

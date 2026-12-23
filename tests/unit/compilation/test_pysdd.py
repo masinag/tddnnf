@@ -7,7 +7,7 @@ from tddnnf.compilation.pysdd import PySddCompiledTarget
 def rebuild_root(target: D4CompiledTarget, manager: SddManager) -> SddNode:
     atoms = {variable: atom for atom, variable in target.remapping.items()}
     roots = {}
-    for node_id, node in target._walk_nodes():
+    for node_id, node in target.walk_nodes():
         conjunction = node.node_type == "a"
         result = manager.true() if conjunction or node.node_type == "t" else manager.false()
         for child, literals in node.edges:
@@ -37,7 +37,7 @@ def test_to_d4target_remaps_only_reachable_atoms():
 
     assert target.var_count == 1
     assert target.remapping == {9: 1}
-    nodes = dict(target._walk_nodes())
+    nodes = dict(target.walk_nodes())
     [(child, literals)] = nodes[1].edges
     assert literals == [-1] and nodes[child].node_type == "t"
 

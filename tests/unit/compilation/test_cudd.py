@@ -7,7 +7,7 @@ from tddnnf.compilation.d4 import D4CompiledTarget
 
 def rebuild_root(target: D4CompiledTarget, manager: BDD) -> Function:
     roots = {}
-    for node_id, node in target._walk_nodes():
+    for node_id, node in target.walk_nodes():
         if node.node_type in ("t", "f"):
             assert not node.edges
             roots[node_id] = manager.true if node.node_type == "t" else manager.false
@@ -39,7 +39,7 @@ def test_to_d4target_remaps_atom_ids_in_bdd_order():
 
     assert target.var_count == 2
     assert target.remapping == {7: 1, 2: 2}
-    nodes = dict(target._walk_nodes())
+    nodes = dict(target.walk_nodes())
     branches = {literal: child for child, [literal] in nodes[1].edges}
     assert branches.keys() == {-1, 1}
     assert nodes[branches[-1]].node_type == "f"

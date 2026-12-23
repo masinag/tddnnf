@@ -43,7 +43,13 @@ def _clean_nnf(nnf_text: str, var_count: int) -> str:
 
 
 @dataclass
-class _D4Node:
+class D4Node:
+    """A D4 node of type AND (`a`), OR (`o`), true (`t`), or false (`f`).
+
+    Each outgoing edge pairs a child ID with a list of signed literals in
+    the target's variable numbering, in the order stored in the NNF file.
+    """
+
     node_type: str
     edges: list[tuple[int, list[int]]]
 
@@ -92,7 +98,7 @@ class D4CompiledTarget(PropCompiledTarget):
 
     def dag_size(self) -> DagSize:
         vertices = edges = 0
-        for _, node in self._walk_nodes():
+        for _, node in self.walk_nodes():
             vertices += 1
             edges += len(node.edges)
         return DagSize(vertices, edges)
@@ -100,13 +106,17 @@ class D4CompiledTarget(PropCompiledTarget):
     def to_pysmt(self, abstr: Abstractor, mgr: FormulaManager) -> FNode:
         inv_remap = {v: k for k, v in self._remapping.items()}
         formulas: dict[int, FNode] = {}
-        for node_id, node in self._walk_nodes():
+        for node_id, node in self.walk_nodes():
             formulas[node_id] = node.to_pysmt(formulas, abstr, mgr, inv_remap)
         return formulas[1]
 
-    def _walk_nodes(self) -> Iterator[tuple[int, _D4Node]]:
-        """Yield each node on its first incoming edge, then the root at EOF."""
-        pending: dict[int, _D4Node] = {}
+    def walk_nodes(self) -> Iterator[tuple[int, D4Node]]:
+        """Yield each `(node_id, D4Node)` once, after all its children.
+
+        Shared children precede every parent. The root (ID 1) comes last.
+        Invalid records or ordering raise ValueError during iteration.
+        """
+        pending: dict[int, D4Node] = {}
         emitted: set[int] = set()
         for line_number, line in enumerate(StringIO(self._nnf_text), 1):
             parts = line.split()
@@ -119,7 +129,7 @@ class D4CompiledTarget(PropCompiledTarget):
                     node_id = int(parts[1])
                     if node_id <= 0 or node_id in pending or node_id in emitted:
                         raise ValueError
-                    pending[node_id] = _D4Node(parts[0], [])
+                    pending[node_id] = D4Node(parts[0], [])
                     continue
 
                 source, child, *literals, end = map(int, parts)
