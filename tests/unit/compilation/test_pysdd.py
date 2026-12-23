@@ -40,3 +40,10 @@ def test_to_d4target_remaps_only_reachable_atoms():
     nodes = dict(target._walk_nodes())
     [(child, literals)] = nodes[1].edges
     assert literals == [-1] and nodes[child].node_type == "t"
+
+
+def test_to_d4target_preserves_variable_numbering():
+    manager = SddManager(var_count=4)
+    a, b, c = (manager.literal(i) for i in range(1, 4))
+    target = PySddCompiledTarget((a | c) & (a | b), manager).to_d4target()
+    assert target.remapping == {2: 1, 1: 2, 3: 3}

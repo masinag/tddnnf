@@ -62,15 +62,16 @@ def test_d4_failure_propagation_and_temporary_cleanup(env: Environment, mode: Mo
     assert paths and not paths[0].parent.exists()
 
 
-def test_d4_target_walks_reachable_nodes(env: Environment):
+def test_d4_target_walks_shared_child_once(env: Environment):
     target = D4CompiledTarget(
-        "c shared child\n\n1 2 1 -2 0\no 1 0\n1 2 -1 2 0\nt 2\na 3 0\n3 4 0\nf 4 0\n",
+        "c shared child\n\no 1 0\nt 2\n1 2 1 -2 0\n1 2 -1 2 0\n",
         2,
         remapping={7: 2, 9: 1},
     )
     mgr = env.formula_manager
     p, q = mgr.Symbol("p"), mgr.Symbol("q")
 
+    assert [ref for ref, _ in target._walk_nodes()] == [2, 1]
     assert target.dag_size() == DagSize(2, 2)
     assert target.to_pysmt(Abstractor({7: q, 9: p}), mgr) == mgr.Or(
         mgr.And(mgr.TRUE(), p, mgr.Not(q)), mgr.And(mgr.TRUE(), mgr.Not(p), q)
@@ -80,8 +81,13 @@ def test_d4_target_walks_reachable_nodes(env: Environment):
 @pytest.mark.parametrize(
     ("nnf", "message"),
     [
-        ("o 1 0\na 2 0\n1 2 0\n2 1 0\n", "Cycle in d4 circuit"),
-        ("o 1 0\n1 2 0\n", "Missing declaration for d4 node 2"),
+        ("o 1 0\na 2 0\nt 3 0\n1 2 0\n2 3 0\n", "5: outgoing edge after first reference to d4 node 2"),
+        ("o 1 0\n1 2 0\nt 2 0\n", "Missing declaration for d4 node 2"),
+        ("o 1 0\nt 1 0\n", "2: malformed serialized d4 record"),
+        ("o 1 0\na 2 0\n2 1 0\n", "3: malformed serialized d4 record"),
+        ("o 1 0\na 2 0\n2 2 0\n", "3: malformed serialized d4 record"),
+        ("o 1 0\nt 2 0\n", "Disconnected d4 circuit"),
+        ("t 2 0\n", "Missing declaration for d4 node 1"),
         ("o 1 0\n1 2 -1\n", "2: malformed serialized d4 record"),
     ],
 )

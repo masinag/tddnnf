@@ -67,6 +67,7 @@ class PySddCompiledTarget(PropCompiledTarget):
         """Emit each SDD decision as a disjunction of decomposable prime/sub conjunctions."""
         declarations: list[str] = []
         edges: list[str] = []
+        terms: dict[int, list[tuple[int, int, int]]] = {}
         node_ids: dict[int, int] = {}
         pending: list[SddNode] = []
         variable_ids: dict[int, int] = {}
@@ -95,11 +96,23 @@ class PySddCompiledTarget(PropCompiledTarget):
                 # literals are represented by an OR node with a single TRUE child and the literal propagated.
                 edges.append(f"{source} {visit(self.manager.true())} {variable if literal > 0 else -variable} 0")
             elif node.is_decision():
-                for prime, sub in node.elements():
-                    term = declare("a")
-                    edges.append(f"{source} {term} 0")
-                    edges.append(f"{term} {visit(prime)} 0")
-                    edges.append(f"{term} {visit(sub)} 0")
+                terms[source] = [(declare("a"), visit(prime), visit(sub)) for prime, sub in node.elements()]
+
+        # Keep discovery order for variable IDs, then emit each decision after its children.
+        stack = [(1, False)]
+        while stack:
+            source, expanded = stack.pop()
+            if source not in terms:
+                continue
+            if not expanded:
+                stack.append((source, True))
+                for _, prime_id, sub_id in terms[source]:
+                    stack.extend(((prime_id, False), (sub_id, False)))
+                continue
+            for term, prime_id, sub_id in terms.pop(source):
+                edges.append(f"{term} {prime_id} 0")
+                edges.append(f"{term} {sub_id} 0")
+                edges.append(f"{source} {term} 0")
 
         return D4CompiledTarget("\n".join([*declarations, *edges, ""]), len(variable_ids), variable_ids)
 

@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from io import StringIO
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, Self
@@ -66,7 +67,11 @@ class _D4Node:
 
 
 class D4CompiledTarget(PropCompiledTarget):
-    """A compiled d-DNNF target backed by a d4 NNF file."""
+    """A compiled d-DNNF target backed by a d4 NNF file.
+
+    Every edge follows both endpoint declarations and all outgoing edges of
+    its child. All nodes must be reachable from root 1.
+    """
 
     def __init__(self, nnf_text: str, var_count: int, remapping: Mapping[int, int] | None = None) -> None:
         self._nnf_text = nnf_text
@@ -100,9 +105,10 @@ class D4CompiledTarget(PropCompiledTarget):
         return formulas[1]
 
     def _walk_nodes(self) -> Iterator[tuple[int, _D4Node]]:
-        graph: dict[int, _D4Node] = {}
-        edges: dict[int, list[tuple[int, list[int]]]] = {}
-        for line_number, line in enumerate(self._nnf_text.splitlines(), 1):
+        """Yield each node on its first incoming edge, then the root at EOF."""
+        pending: dict[int, _D4Node] = {}
+        emitted: set[int] = set()
+        for line_number, line in enumerate(StringIO(self._nnf_text), 1):
             parts = line.split()
             if not parts or parts[0].startswith("c"):
                 continue
@@ -111,40 +117,35 @@ class D4CompiledTarget(PropCompiledTarget):
                     if len(parts) not in (2, 3) or (len(parts) == 3 and parts[2] != "0"):
                         raise ValueError
                     node_id = int(parts[1])
-                    if node_id <= 0:
+                    if node_id <= 0 or node_id in pending or node_id in emitted:
                         raise ValueError
-                    graph[node_id] = _D4Node(parts[0], edges.setdefault(node_id, []))
-                else:
-                    values = [int(part) for part in parts]
-                    if len(values) < 3 or values[0] <= 0 or values[1] <= 0 or values[-1] != 0:
-                        raise ValueError
-                    if 0 in values[2:-1]:
-                        raise ValueError
-                    edges.setdefault(values[0], []).append((values[1], values[2:-1]))
+                    pending[node_id] = _D4Node(parts[0], [])
+                    continue
+
+                source, child, *literals, end = map(int, parts)
+                if source <= 0 or child <= 0 or end != 0 or 0 in literals or child in (1, source):
+                    raise ValueError
             except ValueError as exc:
                 raise ValueError(f"{line_number}: malformed serialized d4 record") from exc
 
-        #  Walk reachable nodes in postorder
-        visited: set[int] = set()
-        visiting: set[int] = set()
-        stack = [(1, False)]
-        while stack:
-            node_id, expanded = stack.pop()
-            if node_id in visited:
-                continue
-            node = graph.get(node_id)
-            if node is None:
-                raise ValueError(f"Missing declaration for d4 node {node_id}")
-            if expanded:
-                visiting.remove(node_id)
-                visited.add(node_id)
-                yield node_id, node
-            else:
-                if node_id in visiting:
-                    raise ValueError("Cycle in d4 circuit")
-                visiting.add(node_id)
-                stack.append((node_id, True))
-                stack.extend((child, False) for child, _ in node.edges)
+            if source in emitted:
+                raise ValueError(f"{line_number}: outgoing edge after first reference to d4 node {source}")
+            try:
+                pending[source].edges.append((child, literals))
+                if child in emitted:
+                    continue
+                node = pending.pop(child)
+            except KeyError as exc:
+                raise ValueError(f"{line_number}: Missing declaration for d4 node {exc.args[0]}") from exc
+
+            emitted.add(child)
+            yield child, node
+
+        if 1 not in pending:
+            raise ValueError("Missing declaration for d4 node 1")
+        if len(pending) != 1:
+            raise ValueError("Disconnected d4 circuit")
+        yield 1, pending[1]
 
     def save(self, directory: Path) -> None:
         data = {"var_count": self.var_count, "remapping": {str(k): v for k, v in self.remapping.items()}}

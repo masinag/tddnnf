@@ -56,25 +56,29 @@ class CuddCompiledTarget(PropCompiledTarget):
         """Encode the signed BDD as d4 decisions over its support in CUDD level order."""
         order = sorted(self.root.support, key=self.manager.level_of_var)
         variable_ids = {name: index for index, name in enumerate(order, 1)}
-        node_ids = {self.root: 1}
-        pending = [self.root]
+        node_ids: dict[Function, int] = {}
+        pending = [(self.root, False)]
         lines: list[str] = []
         while pending:
-            node = pending.pop()
-            source = node_ids[node]
-            if node.var is None:
-                lines.append(f"{'f' if node.negated else 't'} {source} 0")
-                continue
-            lines.append(f"o {source} 0")
-            variable = variable_ids[node.var]
-            for child, literal in ((node.low, -variable), (node.high, variable)):
-                # CUDD exposes the regular node's children even for a complemented reference.
-                if node.negated:
-                    child = ~child
-                if child not in node_ids:
-                    node_ids[child] = len(node_ids) + 1
-                    pending.append(child)
-                lines.append(f"{source} {node_ids[child]} {literal} 0")
+            node, expanded = pending.pop()
+            if not expanded:
+                if node in node_ids:
+                    continue
+                source = node_ids[node] = len(node_ids) + 1
+                if node.var is None:
+                    lines.append(f"{'f' if node.negated else 't'} {source} 0")
+                    continue
+                lines.append(f"o {source} 0")
+
+            # CUDD returns the regular node's children even for a complemented reference.
+            low, high = (~node.low, ~node.high) if node.negated else (node.low, node.high)
+            if not expanded:
+                pending.extend(((node, True), (high, False), (low, False)))
+            else:
+                source = node_ids[node]
+                variable = variable_ids[node.var]
+                lines.append(f"{source} {node_ids[low]} -{variable} 0")
+                lines.append(f"{source} {node_ids[high]} {variable} 0")
 
         remapping = {int(name[1:]): index for name, index in variable_ids.items()}
         return D4CompiledTarget("\n".join(lines) + "\n", len(order), remapping)
