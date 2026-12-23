@@ -39,8 +39,10 @@ def test_to_d4target_remaps_atom_ids_in_bdd_order():
 
     assert target.var_count == 2
     assert target.remapping == {7: 1, 2: 2}
+    assert target.variables == (7, 2)
+    assert rebuild_root(target, manager) == root
     nodes = dict(target.walk_nodes())
     branches = {literal: child for child, [literal] in nodes[1].edges}
-    assert branches.keys() == {-1, 1}
-    assert nodes[branches[-1]].node_type == "f"
-    assert {literal for _, [literal] in nodes[branches[1]].edges} == {-2, 2}
+    assert branches.keys() == {-7, 7}
+    assert nodes[branches[-7]].node_type == "f"
+    assert {literal for _, [literal] in nodes[branches[7]].edges} == {-2, 2}

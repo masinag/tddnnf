@@ -46,8 +46,7 @@ def _clean_nnf(nnf_text: str, var_count: int) -> str:
 class D4Node:
     """A D4 node of type AND (`a`), OR (`o`), true (`t`), or false (`f`).
 
-    Each outgoing edge pairs a child ID with a list of signed literals in
-    the target's variable numbering, in the order stored in the NNF file.
+    Each edge pairs a D4 child ID with signed abstraction IDs in file order.
     """
 
     node_type: str
@@ -58,13 +57,12 @@ class D4Node:
         formulas: Mapping[int, FNode],
         abstr: Abstractor,
         mgr: FormulaManager,
-        inv_remap: Mapping[int, int],
     ) -> FNode:
         children = []
         for target, literals in self.edges:
             child = formulas[target]
             if literals:
-                atoms = [abstr.get_atom(inv_remap[abs(lit)]) for lit in literals]
+                atoms = [abstr.get_atom(abs(lit)) for lit in literals]
                 child = mgr.And(child, *(atom if lit > 0 else mgr.Not(atom) for lit, atom in zip(literals, atoms)))
             children.append(child)
         if self.node_type in ("t", "f"):
@@ -81,8 +79,14 @@ class D4CompiledTarget(PropCompiledTarget):
 
     def __init__(self, nnf_text: str, var_count: int, remapping: Mapping[int, int] | None = None) -> None:
         self._nnf_text = nnf_text
-        self._var_count = var_count
-        self._remapping = MappingProxyType(dict(remapping) if remapping else {i: i for i in range(1, var_count + 1)})
+        retained = range(1, var_count + 1)
+        self._remapping = MappingProxyType(dict(remapping) if remapping else {i: i for i in retained})
+        if var_count < 0 or any(i <= 0 or j <= 0 for i, j in self._remapping.items()):
+            raise ValueError("invalid variable count or remapping ID")
+        inverse = {native: original for original, native in self._remapping.items()}
+        if len(inverse) != len(self._remapping) or any(i not in inverse for i in retained):
+            raise ValueError("remapping must uniquely cover all retained variables")
+        self._variables = tuple(inverse[i] for i in retained)
 
     @property
     def nnf_text(self) -> str:
@@ -90,10 +94,16 @@ class D4CompiledTarget(PropCompiledTarget):
 
     @property
     def var_count(self) -> int:
-        return self._var_count
+        return len(self._variables)
+
+    @property
+    def variables(self) -> tuple[int, ...]:
+        """Retained abstraction IDs in D4 numbering order, including variables absent from the graph."""
+        return self._variables
 
     @property
     def remapping(self) -> Mapping[int, int]:
+        """Map original abstraction IDs to D4 IDs, including eliminated variables."""
         return self._remapping
 
     def dag_size(self) -> DagSize:
@@ -104,18 +114,19 @@ class D4CompiledTarget(PropCompiledTarget):
         return DagSize(vertices, edges)
 
     def to_pysmt(self, abstr: Abstractor, mgr: FormulaManager) -> FNode:
-        inv_remap = {v: k for k, v in self._remapping.items()}
         formulas: dict[int, FNode] = {}
         for node_id, node in self.walk_nodes():
-            formulas[node_id] = node.to_pysmt(formulas, abstr, mgr, inv_remap)
+            formulas[node_id] = node.to_pysmt(formulas, abstr, mgr)
         return formulas[1]
 
     def walk_nodes(self) -> Iterator[tuple[int, D4Node]]:
         """Yield each `(node_id, D4Node)` once, after all its children.
 
+        Node IDs keep their D4 numbering. Edge literals use signed abstraction IDs.
         Shared children precede every parent. The root (ID 1) comes last.
         Invalid records or ordering raise ValueError during iteration.
         """
+        variables = self.variables
         pending: dict[int, D4Node] = {}
         emitted: set[int] = set()
         for line_number, line in enumerate(StringIO(self._nnf_text), 1):
@@ -141,7 +152,14 @@ class D4CompiledTarget(PropCompiledTarget):
             if source in emitted:
                 raise ValueError(f"{line_number}: outgoing edge after first reference to d4 node {source}")
             try:
-                pending[source].edges.append((child, literals))
+                parent = pending[source]
+                if parent.node_type in ("t", "f"):
+                    raise ValueError(f"{line_number}: terminal has outgoing edges")
+                for i, lit in enumerate(literals):
+                    if abs(lit) > len(variables):
+                        raise ValueError(f"{line_number}: literal outside retained variable range")
+                    literals[i] = variables[lit - 1] if lit > 0 else -variables[-lit - 1]
+                parent.edges.append((child, literals))
                 if child in emitted:
                     continue
                 node = pending.pop(child)
@@ -387,7 +405,6 @@ class D4Compiler(PropCompiler[D4CompiledTarget]):
             with stats.track_time("register_atoms_time"):
                 proj_set = set(retained)
 
-            declared_atoms = set(all_atoms)
             all_atom_ids = sorted(abstractor.get_id(a) for a in all_atoms)
 
             projected_ids = {abstractor.get_id(a) for a in proj_set}
@@ -406,24 +423,15 @@ class D4Compiler(PropCompiler[D4CompiledTarget]):
                 with stats.track_time("run_d4_time"):
                     self._run_d4(circuit_path, out_path)
 
-                if len(projected_ids) == 0:
-                    nnf_raw = out_path.read_text()
-                    if nnf_raw.startswith("f"):
-                        stats.log("n_atoms", len(declared_atoms))
-                        stats.log("n_proj_vars", 0)
-                        return D4CompiledTarget("f 1\n", 0, remapping=remapping)
-                    stats.log("n_atoms", len(all_atoms))
-                    stats.log("n_proj_vars", 0)
-                    return D4CompiledTarget("t 1\n", 0, remapping=remapping)
-
                 nnf_text = out_path.read_text()
-                if nnf_text.startswith("f"):
-                    stats.log("n_atoms", len(declared_atoms))
-                    stats.log("n_proj_vars", len(projected_ids))
-                    return D4CompiledTarget("f 1\n", 0, remapping=remapping)
 
             var_count = len(projected_ids)
-            nnf_text = _clean_nnf(nnf_text, var_count)
+            if nnf_text.startswith("f"):
+                nnf_text = "f 1\n"
+            elif not var_count:
+                nnf_text = "t 1\n"
+            else:
+                nnf_text = _clean_nnf(nnf_text, var_count)
             stats.log("n_atoms", len(all_atoms))
             stats.log("n_proj_vars", len(projected_ids))
             return D4CompiledTarget(nnf_text, var_count, remapping=remapping)
