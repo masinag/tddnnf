@@ -20,7 +20,7 @@ class CuddEngine(QueryEngine[CuddCompiledTarget]):
         self._target = target.target
         self._abstr = target.abstr
         self._atoms: tuple[FNode, ...] = target.atoms
-        self._atom_set: set[FNode] = set(target.atoms)
+        self._atom_set: set[FNode] = set(self._atoms)
 
     def _restrict_chain(self, lits: list[FNode], negate: bool = False, root=None) -> Function:
         """Condition the OBDD on the given literals, flipping each sign when negate is True.
@@ -31,7 +31,7 @@ class CuddEngine(QueryEngine[CuddCompiledTarget]):
         for lit in lits:
             atom = lit.arg(0) if lit.is_not() else lit
             val = (not lit.is_not()) if not negate else lit.is_not()
-            name = f"b{self._abstr.get_id(atom)}"
+            name = self._target.var_name(self._abstr.get_id(atom))
             assign[name] = val
         source = self._target.root if root is None else root
         if not assign:
@@ -81,6 +81,6 @@ class CuddEngine(QueryEngine[CuddCompiledTarget]):
         if root == self._target.manager.false:
             return
         mgr = self._target.manager
-        atom_ids = {f"b{self._abstr.get_id(atom)}": atom for atom in self._atoms}
+        atom_ids = {self._target.var_name(self._abstr.get_id(atom)): atom for atom in self._atoms}
         for assignment in mgr.pick_iter(root, care_vars=set(atom_ids)):
             yield {atom: assignment[name] for name, atom in atom_ids.items()}

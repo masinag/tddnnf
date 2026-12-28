@@ -93,7 +93,7 @@ def test_builders_pass_normalized_formula_vocabulary_and_quantifiers(env: Enviro
     lemma = mgr.Or(mgr.Not(scaled), generated)
     normalized_lemma = mgr.Or(mgr.Not(lower), generated)
     compiler = Mock(spec=PropCompiler)
-    artifact = Mock(spec=PropCompiledTarget)
+    artifact = Mock(spec=PropCompiledTarget, atoms=(1, 2, 3))
     compiler.compile.return_value = artifact
     with TheoryCompilation(mgr.And(p, scaled), atoms=[unused, scaled, p], env=env) as compilation:
         result = getattr(compilation, strategy)(compiler, [lemma, p])
@@ -122,7 +122,7 @@ def test_reduced_compilation_preserves_and_extends_supplied_sparse_abstraction(e
     p, unused, generated = (mgr.Symbol(name) for name in ("p", "unused", "generated"))
     abstractor = Abstractor({3: unused, 8: p})
     compiler = Mock(spec=PropCompiler)
-    compiler.compile.return_value = Mock(spec=PropCompiledTarget)
+    compiler.compile.return_value = Mock(spec=PropCompiledTarget, atoms=(8,))
     with TheoryCompilation(p, env=env) as compilation:
         result = compilation.compile_treduced(compiler, [mgr.Or(p, generated)], abstractor=abstractor)
     assert result.abstr is abstractor
@@ -136,7 +136,7 @@ def test_reduced_projection_combines_requested_and_lemma_atoms_without_changing_
     mgr = env.formula_manager
     p, q, r, first, second = (mgr.Symbol(name) for name in ("p", "q", "r", "first", "second"))
     compiler = Mock(spec=PropCompiler)
-    compiler.compile.return_value = Mock(spec=PropCompiledTarget)
+    compiler.compile.return_value = Mock(spec=PropCompiledTarget, atoms=(2,))
     stats = {}
     with TheoryCompilation(mgr.And(p, q), atoms=[q, r, p], env=env) as compilation:
         for x, y in ((q, p), (p, q)):
@@ -153,6 +153,7 @@ def test_reduced_projection_combines_requested_and_lemma_atoms_without_changing_
             assert result.atoms == (r,)
             assert stats["n_projection_atoms"] == 1
         assert compilation.atoms == (q, r, p)
+        compiler.compile.return_value = Mock(spec=PropCompiledTarget, atoms=(1, 2, 3))
         unprojected = compilation.compile_treduced(compiler, [], stats)
         assert unprojected.atoms == (q, r, p)
         assert stats["n_projection_atoms"] == 3

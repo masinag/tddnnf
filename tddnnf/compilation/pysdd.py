@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Self
 
 import pysmt.operators as op
@@ -13,9 +12,9 @@ from pysmt.formula import FormulaManager
 from pysmt.typing import BOOL
 from pysmt.walkers import DagWalker, handles
 
-from tddnnf.compilation.compiler import PropCompiler
+from tddnnf.compilation.compiler import PropCompiler, retained_first
 from tddnnf.compilation.d4 import D4CompiledTarget
-from tddnnf.compilation.targets import DagSize, PropCompiledTarget
+from tddnnf.compilation.targets import DagSize, PropCompiledTarget, validated_ids
 from tddnnf.core.abstraction import Abstractor
 from tddnnf.core.persistence import read_metadata, saving_to, write_metadata
 from tddnnf.core.pysmt_utils import compilation_vocabulary
@@ -25,16 +24,20 @@ from tddnnf.core.stats_collector import StatsCollector
 class PySddCompiledTarget(PropCompiledTarget):
     """A propositionally compiled SDD target backed by PySDD."""
 
-    def __init__(self, root: SddNode, manager: SddManager, remapping: Mapping[int, int] | None = None) -> None:
-        self._remapping = MappingProxyType(
-            dict(remapping) if remapping else {i: i for i in range(1, manager.var_count() + 1)}
-        )
+    def __init__(self, root: SddNode, atoms: Sequence[int]) -> None:
         self._root = root
-        self._manager = manager
+        self._atoms = validated_ids(atoms)
+        count = len(self._atoms)
+        if count > self.manager.var_count():
+            raise ValueError("Retained atom count exceeds SDD variable count")
+        if count < self.manager.var_count():
+            if any(node.is_literal() and abs(node.literal) > count for node in self.walk_nodes()):
+                raise ValueError("SDD support must be contained in retained atoms")
 
     @property
-    def remapping(self) -> Mapping[int, int]:
-        return self._remapping
+    def atoms(self) -> tuple[int, ...]:
+        """Retained abstraction IDs in native SDD numbering order."""
+        return self._atoms
 
     @property
     def root(self) -> SddNode:
@@ -42,26 +45,31 @@ class PySddCompiledTarget(PropCompiledTarget):
 
     @property
     def manager(self) -> SddManager:
-        return self._manager
+        return self.root.manager
+
+    def walk_nodes(self) -> Iterator[SddNode]:
+        """Yield each node once, after its children."""
+        seen: set[int] = set()
+        stack = [(self.root, False)]
+        while stack:
+            node, expanded = stack.pop()
+            if node.id in seen:
+                continue
+            if not expanded and node.is_decision():
+                stack.append((node, True))
+                for prime, sub in node.elements():
+                    stack.extend(((sub, False), (prime, False)))
+                continue
+            seen.add(node.id)
+            yield node
 
     def dag_size(self) -> DagSize:
-        seen: set[int] = set()
-        edges = 0
-        stack = [self._root]
-
-        while stack:
-            node = stack.pop()
-            node_id = node.id
-            if node_id in seen:
-                continue
-            seen.add(node_id)
+        vertices = edges = 0
+        for node in self.walk_nodes():
+            vertices += 1
             if node.is_decision():
-                for prime, sub in node.elements():
-                    edges += 2
-                    stack.append(prime)
-                    stack.append(sub)
-
-        return DagSize(vertices=len(seen), edges=edges)
+                edges += 2 * node.node_size()
+        return DagSize(vertices, edges)
 
     def to_d4target(self) -> D4CompiledTarget:
         """Emit each SDD decision as a disjunction of decomposable prime/sub conjunctions."""
@@ -70,8 +78,6 @@ class PySddCompiledTarget(PropCompiledTarget):
         terms: dict[int, list[tuple[int, int, int]]] = {}
         node_ids: dict[int, int] = {}
         pending: list[SddNode] = []
-        variable_ids: dict[int, int] = {}
-        atoms = {native: atom for atom, native in self.remapping.items()}
 
         def declare(kind: str) -> int:
             index = len(declarations) + 1
@@ -90,15 +96,11 @@ class PySddCompiledTarget(PropCompiledTarget):
             node = pending.pop()
             source = node_ids[node.id]
             if node.is_literal():
-                literal = node.literal
-                atom = atoms[abs(literal)]
-                variable = variable_ids.setdefault(atom, len(variable_ids) + 1)
-                # literals are represented by an OR node with a single TRUE child and the literal propagated.
-                edges.append(f"{source} {visit(self.manager.true())} {variable if literal > 0 else -variable} 0")
+                edges.append(f"{source} {visit(self.manager.true())} {node.literal} 0")
             elif node.is_decision():
                 terms[source] = [(declare("a"), visit(prime), visit(sub)) for prime, sub in node.elements()]
 
-        # Keep discovery order for variable IDs, then emit each decision after its children.
+        # Emit each decision after its children.
         stack = [(1, False)]
         while stack:
             source, expanded = stack.pop()
@@ -114,35 +116,23 @@ class PySddCompiledTarget(PropCompiledTarget):
                 edges.append(f"{term} {sub_id} 0")
                 edges.append(f"{source} {term} 0")
 
-        return D4CompiledTarget("\n".join([*declarations, *edges, ""]), len(variable_ids), variable_ids)
+        return D4CompiledTarget("\n".join([*declarations, *edges, ""]), self.atoms)
 
     def to_pysmt(self, abstr: Abstractor, mgr: FormulaManager) -> FNode:
-        memo: dict[int, FNode] = {}
-        inverse = {native: abstraction for abstraction, native in self.remapping.items()}
-
-        def convert(node: SddNode) -> FNode:
-            nid = node.id
-            cached = memo.get(nid)
-            if cached is not None:
-                return cached
+        formulas: dict[int, FNode] = {}
+        for node in self.walk_nodes():
             if node.is_true():
                 result = mgr.TRUE()
             elif node.is_false():
                 result = mgr.FALSE()
             elif node.is_literal():
                 lit = node.literal
-                idx = abs(lit)
-                atom = abstr.get_atom(inverse[idx])
+                atom = abstr.get_atom(self.atoms[abs(lit) - 1])
                 result = atom if lit > 0 else mgr.Not(atom)
             else:
-                terms: list[FNode] = []
-                for prime, sub in node.elements():
-                    terms.append(mgr.And(convert(prime), convert(sub)))
-                result = mgr.Or(terms)
-            memo[nid] = result
-            return result
-
-        return convert(self._root)
+                result = mgr.Or(mgr.And(formulas[prime.id], formulas[sub.id]) for prime, sub in node.elements())
+            formulas[node.id] = result
+        return formulas[self.root.id]
 
     def save(self, directory: Path) -> None:
         with saving_to(directory) as temporary_directory:
@@ -154,23 +144,24 @@ class PySddCompiledTarget(PropCompiledTarget):
                 "sdd",
                 codec="pysdd",
                 files=["circuit.sdd", "circuit.vtree"],
-                var_count=self.manager.var_count(),
-                remapping={str(k): v for k, v in self.remapping.items()},
+                atoms=self.atoms,
             )
 
     @classmethod
     def load(cls, directory: Path) -> Self:
         directory = Path(directory)
         data = read_metadata(directory)
-        remapping = {int(k): v for k, v in data["remapping"].items()}
         vtree_path = directory / "circuit.vtree"
         if not vtree_path.is_file():
             raise FileNotFoundError(vtree_path)
+        circuit_path = directory / "circuit.sdd"
+        if not circuit_path.is_file():
+            raise FileNotFoundError(circuit_path)
         tree = Vtree.from_file(str(vtree_path).encode())
         manager = SddManager.from_vtree(tree)
         manager.auto_gc_and_minimize_off()
-        root = manager.read_sdd_file(str(directory / "circuit.sdd").encode())
-        return cls(root, manager, remapping)
+        root = manager.read_sdd_file(str(circuit_path).encode())
+        return cls(root, data["atoms"])
 
 
 class PySddWalker(DagWalker):
@@ -272,11 +263,12 @@ class PySddCompiler(PropCompiler[PySddCompiledTarget]):
         assert all(atom in abstractor for atom in all_atoms), "Abstraction must be prepared before compilation"
         stats = StatsCollector(computation_logger)
         with stats.track_time("compile_time"):
-            atoms = all_atoms
-            ids = sorted(abstractor.get_id(atom) for atom in atoms)
-            remapping = {idx: native for native, idx in enumerate(ids, 1)}
-            var_count = max(len(ids), 1)
-            vtree = Vtree(var_count=var_count, vtree_type=self._vtree_type)
+            quantified = forall_atoms or exists_atoms
+            atoms, remapping = retained_first(abstractor, retained, quantified)
+            var_count = max(len(all_atoms), 1)
+            # Keep the original vtree leaf order even when quantification changes native IDs.
+            order = [remapping[i] for i in sorted(remapping)] if quantified else None
+            vtree = Vtree(var_count=var_count, var_order=order, vtree_type=self._vtree_type)
             mgr = SddManager.from_vtree(vtree)
             if self._auto_gc_and_minimize:
                 mgr.auto_gc_and_minimize_on()
@@ -285,7 +277,6 @@ class PySddCompiler(PropCompiler[PySddCompiledTarget]):
             walker = PySddWalker(mgr, abstractor, remapping)
             root = walker.translate(phi)
             with stats.track_time("forget_time"):
-                quantified = forall_atoms or exists_atoms
                 if quantified:
                     exists_map = array("i", [0]) * (mgr.var_count() + 1)
                     for atom in quantified:
@@ -295,6 +286,6 @@ class PySddCompiler(PropCompiler[PySddCompiledTarget]):
                         if forall_atoms
                         else mgr.exists_multiple(exists_map, root)
                     )
-            stats.log("n_atoms", len(atoms))
+            stats.log("n_atoms", len(all_atoms))
             stats.log("n_proj_vars", len(retained))
-            return PySddCompiledTarget(root, mgr, remapping)
+            return PySddCompiledTarget(root, atoms)

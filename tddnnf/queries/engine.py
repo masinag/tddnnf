@@ -51,7 +51,7 @@ class QueryEngine(Protocol[T_Target_co]):
     def enumerate_truth_assignments(self) -> Generator[dict[FNode, bool], None, None]:
         """Enumerate all total truth assignments satisfying the compiled formula.
 
-        Each call returns an independent, closable generator. Assignments map every projection atom to True or False,
-        in projection order.
+        Each call returns an independent, closable generator. Assignments map every retained atom to True or False.
+        Key order is unspecified.
         """
         ...

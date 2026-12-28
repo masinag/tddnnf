@@ -10,7 +10,7 @@ def test_metadata_round_trip(tmp_path: Path) -> None:
     write_metadata(tmp_path, "test-target", codec="json", files=["payload.json"], label="example")
 
     assert read_metadata(tmp_path) == {
-        "schema_version": 1,
+        "schema_version": 2,
         "representation": "test-target",
         "codec": "json",
         "files": ["payload.json"],
@@ -25,7 +25,7 @@ def test_missing_schema_version_is_rejected(tmp_path: Path) -> None:
         read_metadata(tmp_path)
 
 
-@pytest.mark.parametrize("version", [0, 2, "1", True, False, 1.0])
+@pytest.mark.parametrize("version", [0, 1, 3, "2", True, False, 2.0])
 def test_unsupported_schema_version_is_rejected(tmp_path: Path, version) -> None:
     (tmp_path / "metadata.json").write_text(json.dumps({"schema_version": version}))
 

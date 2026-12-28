@@ -192,39 +192,49 @@ deterministic, semantics-preserving normalizer can substitute for it.
 
 `Abstractor` implements the $\mathcal{T}2\mathcal{B}$ mapping from atoms to
 their Boolean abstraction: here atoms are PySMT's `FNodes` and the Boolean
-abstraction is a positive integer ID (`1..N`).
+abstraction is a positive integer ID. IDs may have gaps.
 
 - **Append-Only Registration:** New atoms receive sequential IDs above the
   current maximum. Existing `Abstractor` instances can be passed across multiple
   compilations (`abstractor=...`), allowing targets to share variable IDs
   without invalidating earlier artifacts.
 
-- **Query Vocabulary Isolation:** Because an `Abstractor` may grow across
-  compilations, and because theory compilation can forget atoms (via
-  `exists_atoms` or auxiliary lemma atoms), each `TheoryCompiledTarget` stores
-  its own immutable tuple of retained `atoms`. Query engines validate inputs
-  against `target.atoms`, ensuring forgotten or unrelated variables never leak
-  into counts or model enumerations.
+### Declared atoms, retained atoms and Boolean support
+
+- **Declared atoms** are the inputs in `all_atoms`, including unused atoms and
+  any auxiliary atoms introduced by lemmas. The abstractor may also contain
+  unrelated atoms from earlier compilations.
+- **Retained atoms** are the declared atoms left after quantification. They
+  determine the vocabulary for queries and total assignments. A retained atom
+  that is free to take either value doubles the unconditioned model count.
+- **Boolean support** consists of the atoms whose values can affect the result.
+  The support must be a subset of the retained atoms.
+
+Propositional targets expose their retained atoms as abstraction IDs in
+backend order. `TheoryCompiledTarget` resolves these IDs to the corresponding
+SMT atoms through the `Abstractor`.
+
+The retained vocabulary is preserved across serialization and conversion
+between representations, although its ordering may depend on the backend.
 
 ### Persistence (`core/persistence.py`)
 
-`TheoryCompiledTarget.save(directory)` writes a self-contained, versioned
-artifact directory containing:
+Schema 2 stores the retained vocabulary with the propositional circuit. Every
+`metadata.json` contains `schema_version`, `representation`, `codec`, `files`
+and an `atoms` array of integer abstraction IDs.
 
-1. `abstraction.json` - SMT-LIB scripts for each mapped atom, their integer IDs,
-   and the ordered `atom_ids` tuple.
+| Representation | Native files                   | Additional metadata                                                           |
+| -------------- | ------------------------------ | ----------------------------------------------------------------------------- |
+| `ddnnf`        | `circuit.nnf`                  | None                                                                          |
+| `sdd`          | `circuit.sdd`, `circuit.vtree` | None                                                                          |
+| `obdd`         | `circuit.dddmp`                | `variable_order` lists all manager IDs in level order for declaration on load |
 
-2. `metadata.json` — Schema version (`1`), representation tag (`ddnnf`, `sdd`,
-   or `obdd`), codec name, and structural metadata (such as variable counts and
-   ID remappings).
-
-3. **Native Payload** — Backend-specific circuit files (`circuit.nnf` for d4;
-   `circuit.sdd` and `circuit.vtree` for PySDD; `circuit.dddmp` with saved
-   variable ordering for CUDD).
-
-`TheoryCompiledTarget.load(directory, target_type, env=None)` delegates payload
-restoration to the target class and reconstructs the `Abstractor` and projection
-tuple inside `env`.
+`TheoryCompiledTarget.save(directory)` also writes the complete
+`Abstractor.to_dict()` mapping from SMT-LIB scripts to integer IDs directly to
+`abstraction.json`. Only
+`TheoryCompiledTarget.load(directory, target_type, env=None)` needs that file.
+It reconstructs the abstractor in the selected environment. Normal loaders
+reject earlier schema versions.
 
 ### Propositional Backends (`compilation/`)
 

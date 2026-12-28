@@ -167,7 +167,6 @@ class TheoryCompilation:
         requested_atoms = dict.fromkeys(exists_atoms or ())
         if requested_atoms.keys() - self.atoms:
             raise ValueError("The set of atoms to existentially quantify must be a subset of the compilation atoms")
-        retained_atoms = tuple(atom for atom in self.atoms if atom not in requested_atoms)
         normalized_lemmas = [self.normalize(lemma) for lemma in lemmas]
         stats = StatsCollector(computation_logger)
         with stats.track_time("build_time"):
@@ -193,8 +192,8 @@ class TheoryCompilation:
                 computation_logger=computation_logger,
             )
         stats.log("n_lemmas", len(normalized_lemmas))
-        stats.log("n_projection_atoms", len(retained_atoms))
-        return TheoryCompiledTarget(artifact, abstractor, atoms=retained_atoms, env=self._env)
+        stats.log("n_projection_atoms", len(self.atoms) - len(requested_atoms))
+        return TheoryCompiledTarget(artifact, abstractor, env=self._env)
 
     def _normalize_atom(self, atom: FNode) -> FNode | None:
         """Rewrite atom into a normal form."""

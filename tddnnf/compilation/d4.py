@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
-from types import MappingProxyType
 from typing import Literal, Self
 
 import pysmt.operators as op
@@ -15,8 +14,8 @@ from pysmt.formula import FormulaManager
 from pysmt.walkers import DagWalker, handles
 
 from tddnnf.compilation.cnf import CNFConverter
-from tddnnf.compilation.compiler import PropCompiler
-from tddnnf.compilation.targets import DagSize, PropCompiledTarget
+from tddnnf.compilation.compiler import PropCompiler, retained_first
+from tddnnf.compilation.targets import DagSize, PropCompiledTarget, validated_ids
 from tddnnf.core.abstraction import Abstractor
 from tddnnf.core.persistence import read_metadata, saving_to, write_metadata
 from tddnnf.core.pysmt_utils import compilation_vocabulary
@@ -77,16 +76,31 @@ class D4CompiledTarget(PropCompiledTarget):
     its child. All nodes must be reachable from root 1.
     """
 
-    def __init__(self, nnf_text: str, var_count: int, remapping: Mapping[int, int] | None = None) -> None:
+    def __init__(self, nnf_text: str, atoms: Sequence[int]) -> None:
         self._nnf_text = nnf_text
-        retained = range(1, var_count + 1)
-        self._remapping = MappingProxyType(dict(remapping) if remapping else {i: i for i in retained})
-        if var_count < 0 or any(i <= 0 or j <= 0 for i, j in self._remapping.items()):
-            raise ValueError("invalid variable count or remapping ID")
-        inverse = {native: original for original, native in self._remapping.items()}
-        if len(inverse) != len(self._remapping) or any(i not in inverse for i in retained):
-            raise ValueError("remapping must uniquely cover all retained variables")
-        self._variables = tuple(inverse[i] for i in retained)
+        self._atoms = validated_ids(atoms)
+        self.validate_literals(StringIO(nnf_text), len(self._atoms))
+
+    @staticmethod
+    def validate_literals(lines: Iterable[str], count: int) -> None:
+        """Check native support without constructing the DAG."""
+        root = False
+        for number, line in enumerate(lines, 1):
+            parts = line.split()
+            if not parts or parts[0].startswith("c"):
+                continue
+            elif parts[0] in {"a", "o", "t", "f"}:
+                if len(parts) not in (2, 3) or (len(parts) == 3 and parts[2] != "0") or int(parts[1]) <= 0:
+                    raise ValueError(f"{number}: malformed serialized d4 record")
+                root |= parts[1] == "1"
+            elif len(parts) < 3 or parts[-1] != "0" or not parts[0].isdigit() or not parts[1].isdigit():
+                raise ValueError(f"{number}: malformed serialized d4 record")
+            else:
+                for literal in parts[2:-1]:
+                    if not 1 <= abs(int(literal)) <= count:
+                        raise ValueError(f"{number}: literal outside retained variable range")
+        if not root:
+            raise ValueError("Missing declaration for d4 node 1")
 
     @property
     def nnf_text(self) -> str:
@@ -94,17 +108,12 @@ class D4CompiledTarget(PropCompiledTarget):
 
     @property
     def var_count(self) -> int:
-        return len(self._variables)
+        return len(self._atoms)
 
     @property
-    def variables(self) -> tuple[int, ...]:
-        """Retained abstraction IDs in D4 numbering order, including variables absent from the graph."""
-        return self._variables
-
-    @property
-    def remapping(self) -> Mapping[int, int]:
-        """Map original abstraction IDs to D4 IDs, including eliminated variables."""
-        return self._remapping
+    def atoms(self) -> tuple[int, ...]:
+        """Retained abstraction IDs in D4 numbering order."""
+        return self._atoms
 
     def dag_size(self) -> DagSize:
         vertices = edges = 0
@@ -126,7 +135,7 @@ class D4CompiledTarget(PropCompiledTarget):
         Shared children precede every parent. The root (ID 1) comes last.
         Invalid records or ordering raise ValueError during iteration.
         """
-        variables = self.variables
+        atoms = self.atoms
         pending: dict[int, D4Node] = {}
         emitted: set[int] = set()
         for line_number, line in enumerate(StringIO(self._nnf_text), 1):
@@ -156,9 +165,7 @@ class D4CompiledTarget(PropCompiledTarget):
                 if parent.node_type in ("t", "f"):
                     raise ValueError(f"{line_number}: terminal has outgoing edges")
                 for i, lit in enumerate(literals):
-                    if abs(lit) > len(variables):
-                        raise ValueError(f"{line_number}: literal outside retained variable range")
-                    literals[i] = variables[lit - 1] if lit > 0 else -variables[-lit - 1]
+                    literals[i] = atoms[lit - 1] if lit > 0 else -atoms[-lit - 1]
                 parent.edges.append((child, literals))
                 if child in emitted:
                     continue
@@ -176,18 +183,16 @@ class D4CompiledTarget(PropCompiledTarget):
         yield 1, pending[1]
 
     def save(self, directory: Path) -> None:
-        data = {"var_count": self.var_count, "remapping": {str(k): v for k, v in self.remapping.items()}}
         with saving_to(directory) as temporary_directory:
             temporary_directory.mkdir()
             (temporary_directory / "circuit.nnf").write_text(self.nnf_text)
-            write_metadata(temporary_directory, "ddnnf", codec="d4", files=["circuit.nnf"], **data)
+            write_metadata(temporary_directory, "ddnnf", codec="d4", files=["circuit.nnf"], atoms=self.atoms)
 
     @classmethod
     def load(cls, directory: Path) -> Self:
         directory = Path(directory)
         data = read_metadata(directory)
-        remapping = {int(k): v for k, v in data["remapping"].items()}
-        return cls((directory / "circuit.nnf").read_text(), data["var_count"], remapping)
+        return cls((directory / "circuit.nnf").read_text(), data["atoms"])
 
 
 class BCS12Walker(DagWalker):
@@ -315,7 +320,7 @@ class D4Compiler(PropCompiler[D4CompiledTarget]):
         formula: FNode,
         abstractor: Abstractor,
         remapping: Mapping[int, int],
-        projected_ids: set[int],
+        projected_ids: Sequence[int],
         path: Path,
     ) -> None:
         atom_ids = {abstractor.get_atom(abstractor_id): d4_id for abstractor_id, d4_id in remapping.items()}
@@ -325,8 +330,7 @@ class D4Compiler(PropCompiler[D4CompiledTarget]):
             clauses = [[1], [-1]]
             variable_count = max(variable_count, 1)
         with path.open("w") as f:
-            ids = sorted(remapping[abstractor_id] for abstractor_id in projected_ids)
-            f.write("c p show " + " ".join(map(str, [*ids, 0])) + "\n")
+            f.write("c p show" + "".join(f" {remapping[i]}" for i in projected_ids) + " 0\n")
             f.write(f"p cnf {variable_count} {len(clauses)}\n")
             for clause in clauses:
                 f.write(" ".join(map(str, [*clause, 0])) + "\n")
@@ -336,7 +340,7 @@ class D4Compiler(PropCompiler[D4CompiledTarget]):
         formula: FNode,
         abstractor: Abstractor,
         remapping: Mapping[int, int],
-        projected_ids: set[int],
+        projected_ids: Sequence[int],
         path: Path,
     ) -> None:
         walker = BCS12Walker(abstractor, remapping)
@@ -346,11 +350,7 @@ class D4Compiler(PropCompiler[D4CompiledTarget]):
             f.write("c BC-S1.2\n")
             for d4_id in remapping.values():
                 f.write(f"I v{d4_id}\n")
-            ids = sorted(remapping[aid] for aid in projected_ids)
-            if ids:
-                f.write("P " + " ".join(f"v{i}" for i in ids) + "\n")
-            else:
-                f.write("P\n")
+            f.write("P" + "".join(f" v{remapping[i]}" for i in projected_ids) + "\n")
             for line in walker.gate_lines:
                 f.write(line + "\n")
             f.write(f"T {root_gate}\n")
@@ -391,26 +391,18 @@ class D4Compiler(PropCompiler[D4CompiledTarget]):
             raise NotImplementedError("d4 does not support universal variable elimination")
         stats = StatsCollector(computation_logger)
         with stats.track_time("compile_time"):
-            atoms = list(all_atoms)
-            if not atoms:
+            if not all_atoms:
                 if phi.is_true():
                     stats.log("n_atoms", 0)
                     stats.log("n_proj_vars", 0)
-                    return D4CompiledTarget("t 1\n", 0)
+                    return D4CompiledTarget("t 1\n", ())
                 if phi.is_false():
                     stats.log("n_atoms", 0)
                     stats.log("n_proj_vars", 0)
-                    return D4CompiledTarget("f 1\n", 0)
+                    return D4CompiledTarget("f 1\n", ())
 
             with stats.track_time("register_atoms_time"):
-                proj_set = set(retained)
-
-            all_atom_ids = sorted(abstractor.get_id(a) for a in all_atoms)
-
-            projected_ids = {abstractor.get_id(a) for a in proj_set}
-            # d4 assigns projected variables first; match that order before translation.
-            ordered_ids = sorted(projected_ids) + [aid for aid in all_atom_ids if aid not in projected_ids]
-            remapping = {abstractor_id: d4_id for d4_id, abstractor_id in enumerate(ordered_ids, 1)}
+                atoms, remapping = retained_first(abstractor, retained, exists_atoms)
 
             with tempfile.TemporaryDirectory(prefix="d4_compile_") as tmpdir:
                 tmp = Path(tmpdir)
@@ -419,13 +411,13 @@ class D4Compiler(PropCompiler[D4CompiledTarget]):
 
                 writer = self._write_circuit if self.input_mode == "circuit" else self._write_cnf
                 with stats.track_time(f"write_{self.input_mode}_time"):
-                    writer(phi, abstractor, remapping, projected_ids, circuit_path)
+                    writer(phi, abstractor, remapping, atoms, circuit_path)
                 with stats.track_time("run_d4_time"):
                     self._run_d4(circuit_path, out_path)
 
                 nnf_text = out_path.read_text()
 
-            var_count = len(projected_ids)
+            var_count = len(atoms)
             if nnf_text.startswith("f"):
                 nnf_text = "f 1\n"
             elif not var_count:
@@ -433,5 +425,5 @@ class D4Compiler(PropCompiler[D4CompiledTarget]):
             else:
                 nnf_text = _clean_nnf(nnf_text, var_count)
             stats.log("n_atoms", len(all_atoms))
-            stats.log("n_proj_vars", len(projected_ids))
-            return D4CompiledTarget(nnf_text, var_count, remapping=remapping)
+            stats.log("n_proj_vars", len(atoms))
+            return D4CompiledTarget(nnf_text, atoms)

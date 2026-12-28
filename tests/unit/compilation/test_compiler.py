@@ -11,7 +11,7 @@ from tddnnf.compilation.compiler import PropCompiler
 from tddnnf.compilation.cudd import CuddCompiledTarget, CuddCompiler
 from tddnnf.compilation.d4 import D4CompiledTarget, D4Compiler
 from tddnnf.compilation.pysdd import PySddCompiledTarget, PySddCompiler
-from tddnnf.compilation.targets import PropCompiledTarget
+from tddnnf.compilation.targets import DagSize, PropCompiledTarget, validated_ids
 from tddnnf.core.abstraction import Abstractor
 from tests.helpers import equivalent
 from tests.unit.cases import ELIMINATION_CASES, PLAIN_CASES
@@ -63,6 +63,7 @@ def test_existential_elimination(
     target = compiler_type().compile(formula, abstractor, all_atoms=atoms, exists_atoms=variables)
     reconstructed = target.to_pysmt(abstractor, env.formula_manager)
 
+    assert set(target.atoms) == {abstractor.get_id(a) for a in atoms if a not in variables}
     assert set(variables).isdisjoint(reconstructed.get_atoms())
     assert equivalent(env, reconstructed, env.formula_manager.Exists(variables, formula))
 
@@ -96,6 +97,7 @@ def test_compilation_preserves_meaning_and_declared_abstraction(
     reconstructed = target.to_pysmt(abstractor, env.formula_manager)
 
     assert equivalent(env, reconstructed, formula)
+    assert set(target.atoms) == set(abstraction)
     assert dict(abstractor.id_to_atom) == abstraction
     assert dict(abstractor.atom_to_id) == {atom: idx for idx, atom in abstraction.items()}
 
@@ -118,6 +120,7 @@ def test_universal_elimination(
     target = compiler_type().compile(formula, abstractor, all_atoms=atoms, forall_atoms=variables)
     reconstructed = target.to_pysmt(abstractor, env.formula_manager)
 
+    assert set(target.atoms) == {abstractor.get_id(a) for a in atoms if a not in variables}
     assert set(variables).isdisjoint(reconstructed.get_atoms())
     assert equivalent(env, reconstructed, env.formula_manager.ForAll(variables, formula))
 
@@ -155,7 +158,40 @@ def test_native_round_trip_preserves_meaning(
     directory = tmp_path / "target"
     target.save(directory)
     loaded = target_type.load(directory)
+    assert loaded.atoms == target.atoms == tuple(abstractor.id_to_atom)
     mgr = env.formula_manager
     reconstructed = loaded.to_pysmt(abstractor, mgr)
 
     assert equivalent(env, reconstructed, formula)
+
+
+@pytest.mark.parametrize("compiler_type", [CuddCompiler, PySddCompiler])
+@pytest.mark.parametrize("formula_factory", [TRUE, FALSE])
+@pytest.mark.parametrize("retain_unused", [True, False])
+def test_projected_constant_vocabulary(env, compiler_type, formula_factory, retain_unused):
+    p, q = Symbol("p"), Symbol("q")
+    abstr = Abstractor({3: p, 7: q})
+    formula = formula_factory()
+    target = compiler_type().compile(formula, abstr, all_atoms=[p, q] if retain_unused else [p], exists_atoms=[p])
+    converted = target.to_d4target()
+
+    assert target.atoms == converted.atoms == ((7,) if retain_unused else ())
+    assert converted.dag_size() == DagSize(1, 0)
+    assert converted.to_pysmt(abstr, env.formula_manager) == formula
+
+
+@pytest.mark.parametrize("invalid", [(0,), (-1,), (1, 1), (True,), (1.0,), ("1",)])
+def test_invalid_retained_ids(invalid):
+    with pytest.raises(ValueError, match="unique positive"):
+        validated_ids(invalid)
+
+
+@pytest.mark.parametrize("compiler", [CuddCompiler(), PySddCompiler(vtree_type="right", auto_gc_and_minimize=False)])
+def test_to_pysmt_handles_deep_diagrams(env, compiler):
+    mgr = env.formula_manager
+    atoms = [mgr.Symbol(f"p{i}") for i in range(1100)]
+    abstr = Abstractor(dict(enumerate(atoms, 1)))
+    formula = mgr.Not(mgr.And(reversed(atoms)))
+    target = compiler.compile(formula, abstr, all_atoms=atoms)
+
+    assert equivalent(env, target.to_pysmt(abstr, mgr), formula)
