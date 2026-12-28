@@ -98,25 +98,22 @@ class CuddCompiledTarget(PropCompiledTarget):
             )
 
     def to_pysmt(self, abstr: Abstractor, mgr: FormulaManager) -> FNode:
-        _memo: dict[Function, FNode] = {}
-
-        def convert(f: Function) -> FNode:
-            if f in _memo:
-                return _memo[f]
-            if f.var is None:
-                result: FNode = mgr.TRUE() if not f.negated else mgr.FALSE()
+        formulas: dict[Function, FNode] = {}
+        pending = [(self.root, False)]
+        while pending:
+            node, expanded = pending.pop()
+            if node in formulas:
+                continue
+            if node.var is None:
+                formulas[node] = mgr.Bool(not node.negated)
+            elif not expanded:
+                pending.extend(((node, True), (node.low, False), (node.high, False)))
             else:
-                idx = int(f.var[1:])
-                atom = abstr.get_atom(idx)
-                high = convert(f.high)
-                low = convert(f.low)
+                atom = abstr.get_atom(int(node.var[1:]))
+                high, low = formulas[node.high], formulas[node.low]
                 result = mgr.Or(mgr.And(atom, high), mgr.And(mgr.Not(atom), low))
-                if f.negated:
-                    result = mgr.Not(result)
-            _memo[f] = result
-            return result
-
-        return convert(self._root)
+                formulas[node] = mgr.Not(result) if node.negated else result
+        return formulas[self.root]
 
     @classmethod
     def load(cls, directory: Path) -> Self:

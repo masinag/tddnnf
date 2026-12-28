@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Self
@@ -44,24 +44,29 @@ class PySddCompiledTarget(PropCompiledTarget):
     def manager(self) -> SddManager:
         return self._manager
 
-    def dag_size(self) -> DagSize:
+    def walk_nodes(self) -> Iterator[SddNode]:
+        """Yield each node once, after its children."""
         seen: set[int] = set()
-        edges = 0
-        stack = [self._root]
-
+        stack = [(self.root, False)]
         while stack:
-            node = stack.pop()
-            node_id = node.id
-            if node_id in seen:
+            node, expanded = stack.pop()
+            if node.id in seen:
                 continue
-            seen.add(node_id)
-            if node.is_decision():
+            if not expanded and node.is_decision():
+                stack.append((node, True))
                 for prime, sub in node.elements():
-                    edges += 2
-                    stack.append(prime)
-                    stack.append(sub)
+                    stack.extend(((sub, False), (prime, False)))
+                continue
+            seen.add(node.id)
+            yield node
 
-        return DagSize(vertices=len(seen), edges=edges)
+    def dag_size(self) -> DagSize:
+        vertices = edges = 0
+        for node in self.walk_nodes():
+            vertices += 1
+            if node.is_decision():
+                edges += 2 * node.node_size()
+        return DagSize(vertices, edges)
 
     def to_d4target(self) -> D4CompiledTarget:
         """Emit each SDD decision as a disjunction of decomposable prime/sub conjunctions."""
@@ -117,32 +122,21 @@ class PySddCompiledTarget(PropCompiledTarget):
         return D4CompiledTarget("\n".join([*declarations, *edges, ""]), len(variable_ids), variable_ids)
 
     def to_pysmt(self, abstr: Abstractor, mgr: FormulaManager) -> FNode:
-        memo: dict[int, FNode] = {}
+        formulas: dict[int, FNode] = {}
         inverse = {native: abstraction for abstraction, native in self.remapping.items()}
-
-        def convert(node: SddNode) -> FNode:
-            nid = node.id
-            cached = memo.get(nid)
-            if cached is not None:
-                return cached
+        for node in self.walk_nodes():
             if node.is_true():
                 result = mgr.TRUE()
             elif node.is_false():
                 result = mgr.FALSE()
             elif node.is_literal():
                 lit = node.literal
-                idx = abs(lit)
-                atom = abstr.get_atom(inverse[idx])
+                atom = abstr.get_atom(inverse[abs(lit)])
                 result = atom if lit > 0 else mgr.Not(atom)
             else:
-                terms: list[FNode] = []
-                for prime, sub in node.elements():
-                    terms.append(mgr.And(convert(prime), convert(sub)))
-                result = mgr.Or(terms)
-            memo[nid] = result
-            return result
-
-        return convert(self._root)
+                result = mgr.Or(mgr.And(formulas[prime.id], formulas[sub.id]) for prime, sub in node.elements())
+            formulas[node.id] = result
+        return formulas[self.root.id]
 
     def save(self, directory: Path) -> None:
         with saving_to(directory) as temporary_directory:

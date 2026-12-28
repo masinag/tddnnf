@@ -159,3 +159,14 @@ def test_native_round_trip_preserves_meaning(
     reconstructed = loaded.to_pysmt(abstractor, mgr)
 
     assert equivalent(env, reconstructed, formula)
+
+
+@pytest.mark.parametrize("compiler", [CuddCompiler(), PySddCompiler(vtree_type="right", auto_gc_and_minimize=False)])
+def test_to_pysmt_handles_deep_diagrams(env, compiler):
+    mgr = env.formula_manager
+    atoms = [mgr.Symbol(f"p{i}") for i in range(1100)]
+    abstr = Abstractor(dict(enumerate(atoms, 1)))
+    formula = mgr.Not(mgr.And(reversed(atoms)))
+    target = compiler.compile(formula, abstr, all_atoms=atoms)
+
+    assert equivalent(env, target.to_pysmt(abstr, mgr), formula)
