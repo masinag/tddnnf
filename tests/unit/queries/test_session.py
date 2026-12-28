@@ -16,6 +16,8 @@ from tddnnf.queries.engine import QueryEngine
 
 
 class RecordingTarget:
+    atoms = (1, 2, 3, 4)
+
     def __init__(self) -> None:
         self.calls: list[tuple[str, list[FNode] | None]] = []
 
@@ -73,7 +75,7 @@ def target(env: Environment) -> TheoryCompiledTarget[RecordingTarget]:
     p, q = mgr.Symbol("p"), mgr.Symbol("q")
     n = mgr.Symbol("n", INT)
     atoms = [p, q, mgr.GE(n, mgr.Int(2)), mgr.LT(n, mgr.Int(5))]
-    return TheoryCompiledTarget(RecordingTarget(), Abstractor(dict(enumerate(atoms, 1))), atoms, env=env)
+    return TheoryCompiledTarget(RecordingTarget(), Abstractor(dict(enumerate(atoms, 1))), env=env)
 
 
 def test_public_queries_return_engine_results(target: TargetType):

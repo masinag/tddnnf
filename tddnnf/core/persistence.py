@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Generator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def read_json(path: Path):

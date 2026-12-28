@@ -7,6 +7,15 @@ from tddnnf.compilation.targets import T_Target_co
 from tddnnf.core.abstraction import Abstractor
 
 
+def retained_first(
+    abstractor: Abstractor, retained: Sequence[FNode], quantified: Sequence[FNode]
+) -> tuple[tuple[int, ...], dict[int, int]]:
+    """Give retained IDs native positions 1..n, followed by the atoms to forget."""
+    atoms = tuple(sorted(map(abstractor.get_id, retained)))
+    order = (*atoms, *sorted(map(abstractor.get_id, quantified)))
+    return atoms, {atom: i for i, atom in enumerate(order, 1)}
+
+
 @runtime_checkable
 class PropCompiler(Protocol[T_Target_co]):
     """Interface to a Boolean NNF Compiler."""

@@ -13,17 +13,17 @@ from tests.helpers import owns_dag
 
 class ConjunctionTarget:
     def __init__(self, *atom_ids: int):
-        self.atom_ids = atom_ids
+        self.atoms = atom_ids
 
     def to_pysmt(self, abstr: Abstractor, mgr: FormulaManager):
-        return mgr.And([abstr.get_atom(idx) for idx in self.atom_ids])
+        return mgr.And([abstr.get_atom(idx) for idx in self.atoms])
 
     def dag_size(self):
         return DagSize(3, 2)
 
     def save(self, directory: Path):
         directory.mkdir()
-        (directory / "atoms.json").write_text(json.dumps(self.atom_ids))
+        (directory / "atoms.json").write_text(json.dumps(self.atoms))
         write_metadata(directory, "test-conjunction", codec="json", files=["atoms.json"])
 
     @classmethod
@@ -31,21 +31,19 @@ class ConjunctionTarget:
         return cls(*json.loads((directory / "atoms.json").read_text()))
 
 
-def test_bindings_and_atoms_copy(env: Environment) -> None:
+def test_bindings_and_backend_order(env: Environment) -> None:
     mgr = env.formula_manager
     p, q = mgr.Symbol("p"), mgr.Symbol("q")
     backend = ConjunctionTarget(7, 2)
     abstr = Abstractor({7: p, 2: q})
-    atoms = [q, p]
-    target = TheoryCompiledTarget(backend, abstr, atoms=atoms)
+    target = TheoryCompiledTarget(backend, abstr)
 
-    atoms.clear()
     abstr.get_id(mgr.Symbol("later"))
 
     assert target.target is backend
     assert target.abstr is abstr
     assert target.env is env
-    assert target.atoms == (q, p)
+    assert target.atoms == (p, q)
     assert target.abstr.get_atom(8) is mgr.Symbol("later")
     for name, replacement in (("target", backend), ("abstr", abstr), ("env", env), ("atoms", ())):
         with pytest.raises(AttributeError):
@@ -58,9 +56,7 @@ def test_reconstruction_and_size_use_bound_target_and_environment(env: Environme
     mgr = destination.formula_manager
     p, q = mgr.Symbol("p"), mgr.Symbol("q")
     backend = ConjunctionTarget(7, 2)
-    target = TheoryCompiledTarget(
-        backend, Abstractor({7: p, 2: q}), atoms=[q, p], env=destination if explicit else None
-    )
+    target = TheoryCompiledTarget(backend, Abstractor({7: p, 2: q}), env=destination if explicit else None)
 
     assert get_env() is env
     assert target.env is destination
@@ -76,12 +72,12 @@ def test_round_trip_preserves_abstraction_and_atoms(tmp_path: Path, env: Environ
     mgr = env.formula_manager
     p, q = mgr.Symbol("p"), mgr.Symbol("q")
     abstr = Abstractor({7: p, 2: q})
-    target = TheoryCompiledTarget(ConjunctionTarget(7, 2), abstr, atoms=[q, p])
+    target = TheoryCompiledTarget(ConjunctionTarget(7, 2), abstr)
     abstr.get_id(mgr.Symbol("later"))
     directory = tmp_path / "target"
     target.save(directory)
     payload = json.loads((directory / "abstraction.json").read_text())
-    assert payload == {"abstraction": abstr.to_dict(), "atom_ids": [2, 7]}
+    assert payload == abstr.to_dict()
 
     with Environment() as current:
         destination = Environment() if explicit else current
@@ -92,10 +88,10 @@ def test_round_trip_preserves_abstraction_and_atoms(tmp_path: Path, env: Environ
         dest_mgr = destination.formula_manager
         dest_p, dest_q = dest_mgr.Symbol("p"), dest_mgr.Symbol("q")
         assert type(loaded.target) is ConjunctionTarget
-        assert loaded.target.atom_ids == (7, 2)
+        assert loaded.target.atoms == (7, 2)
         assert loaded.env is destination
         assert loaded.abstr.id_to_atom == {7: dest_p, 2: dest_q, 8: dest_mgr.Symbol("later")}
-        assert loaded.atoms == (dest_q, dest_p)
+        assert loaded.atoms == (dest_p, dest_q)
         reconstructed = loaded.to_pysmt()
         assert reconstructed is dest_mgr.And(dest_p, dest_q)
         assert owns_dag(reconstructed, destination)
@@ -104,7 +100,7 @@ def test_round_trip_preserves_abstraction_and_atoms(tmp_path: Path, env: Environ
 
 
 def test_constant_round_trip_has_empty_vocabulary(tmp_path: Path, env: Environment) -> None:
-    target = TheoryCompiledTarget(ConjunctionTarget(), Abstractor(), atoms=[])
+    target = TheoryCompiledTarget(ConjunctionTarget(), Abstractor())
     directory = tmp_path / "target"
     target.save(directory)
     loaded = TheoryCompiledTarget.load(directory, ConjunctionTarget)
@@ -118,22 +114,21 @@ def test_constant_round_trip_has_empty_vocabulary(tmp_path: Path, env: Environme
 
     metadata = json.loads((directory / "metadata.json").read_text())
     assert metadata == {
-        "schema_version": 1,
+        "schema_version": 2,
         "representation": "test-conjunction",
         "codec": "json",
         "files": ["atoms.json", "abstraction.json"],
     }
     assert json.loads((directory / "atoms.json").read_text()) == []
-    assert json.loads((directory / "abstraction.json").read_text()) == {"abstraction": {}, "atom_ids": []}
+    assert json.loads((directory / "abstraction.json").read_text()) == {}
 
 
-@pytest.mark.parametrize("binding", ["abstraction", "atoms"])
-def test_constructor_rejects_foreign_inputs(env: Environment, binding: str) -> None:
-    mgr = env.formula_manager
-    local = mgr.Symbol("p")
-    foreign = Environment().formula_manager.Symbol("p")
-    assert foreign is not local
-    abstr = Abstractor({1: foreign if binding == "abstraction" else local})
-    atoms = [foreign] if binding == "atoms" else [local]
+def test_constructor_rejects_missing_atom(env: Environment) -> None:
+    with pytest.raises(ValueError, match="cover"):
+        TheoryCompiledTarget(ConjunctionTarget(1), Abstractor())
+
+
+def test_constructor_rejects_foreign_inputs(env: Environment) -> None:
+    abstr = Abstractor({1: Environment().formula_manager.Symbol("p")})
     with pytest.raises(AssertionError, match="selected environment"):
-        TheoryCompiledTarget(ConjunctionTarget(1), abstr, atoms=atoms, env=env)
+        TheoryCompiledTarget(ConjunctionTarget(1), abstr, env=env)

@@ -65,7 +65,7 @@ def compiled_case(env: Environment, request: pytest.FixtureRequest) -> Iterator[
     arguments = {f"{quantifier}_atoms": variables} if quantifier else {}
     target = compiler_type().compile(formula, abstractor, all_atoms=atoms, **arguments)
     retained = tuple(atom for atom in atoms if atom not in variables)
-    container = TheoryCompiledTarget(target, abstractor, retained, env=env)
+    container = TheoryCompiledTarget(target, abstractor, env=env)
     expected = formula
     if quantifier == "exists":
         expected = env.formula_manager.Exists(variables, formula)
@@ -142,7 +142,7 @@ def test_enumeration(env: Environment, compiled_case: CompiledCaseType):
     engine, formula, atoms = compiled_case
     assignments = list(engine.enumerate_truth_assignments())
     for assignment in assignments:
-        assert tuple(assignment) == atoms
+        assert assignment.keys() == set(atoms)
         assert all(type(value) is bool for value in assignment.values())
     models = [tuple(assignment[atom] for atom in atoms) for assignment in assignments]
     expected = theory_models(env, formula, atoms)

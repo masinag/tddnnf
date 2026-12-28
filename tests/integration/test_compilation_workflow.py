@@ -18,6 +18,7 @@ from tddnnf.compilation.cudd import CuddCompiledTarget, CuddCompiler
 from tddnnf.compilation.d4 import D4CompiledTarget, D4Compiler
 from tddnnf.compilation.pysdd import PySddCompiledTarget, PySddCompiler
 from tddnnf.compilation.targets import PropCompiledTarget, TheoryCompiledTarget
+from tddnnf.core.abstraction import Abstractor
 from tddnnf.queries import CuddEngine, DdnnifeEngine, DecDnnfRsEngine, PySddEngine, QuerySession
 from tddnnf.queries.engine import QueryEngine
 from tests.helpers import satisfiable, theory_models
@@ -88,16 +89,47 @@ def test_reduced_projection_retains_only_declared_unquantified_atoms(
             compiler_factory(), lemmas, exists_atoms=[atoms[name] for name in eliminated_names]
         )
 
-    assert target.atoms == retained
+    assert set(target.atoms) == set(retained)
+    assert set(target.target.atoms) == {target.abstr.get_id(atom) for atom in retained}
     expected = theory_models(env, phi, retained)
     assert len(expected) == expected_count
     with QuerySession(target, engine_type) as session:
         assert session.count_truth_assignments() == expected_count
         assignments = list(session.enumerate_truth_assignments())
-        assert all(tuple(assignment) == retained for assignment in assignments)
+        assert all(assignment.keys() == set(retained) for assignment in assignments)
         models = [tuple(assignment[atom] for atom in retained) for assignment in assignments]
         assert len(models) == len(set(models))
         assert set(models) == expected
+
+
+@pytest.mark.parametrize("compiler_type, engine_type", [(CuddCompiler, CuddEngine), (PySddCompiler, PySddEngine)])
+@pytest.mark.parametrize("used_id, unused_id", [(7, 11), (11, 7)])
+def test_conversion_preserves_projected_counts(env, tmp_path, compiler_type, engine_type, used_id, unused_id):
+    mgr = env.formula_manager
+    p, q, unused = map(mgr.Symbol, ("p", "q", "unused"))
+    abstr = Abstractor({3: q, used_id: p, unused_id: unused})
+    native = compiler_type().compile(mgr.And(p, q), abstr, all_atoms=[unused, q, p], exists_atoms=[q])
+    original = TheoryCompiledTarget(native, abstr)
+    original.save(tmp_path / "target")
+    loaded = TheoryCompiledTarget.load(tmp_path / "target", type(native))
+    converted = loaded.target.to_d4target()
+    assert native.atoms == loaded.target.atoms == converted.atoms == (7, 11)
+    assert converted.dag_size() == compiler_type().compile(p, abstr, all_atoms=[p]).to_d4target().dag_size()
+    d4 = TheoryCompiledTarget(converted, loaded.abstr)
+    for container, engine in [
+        (original, engine_type),
+        (loaded, engine_type),
+        (d4, DdnnifeEngine),
+        (d4, DecDnnfRsEngine),
+    ]:
+        with QuerySession(container, engine) as session:
+            assert session.count_truth_assignments() == 2
+            assert session.count_truth_assignments([unused]) == 1
+            assert session.count_truth_assignments([mgr.Not(unused)]) == 1
+            assert session.count_truth_assignments([p]) == 2
+            assert session.count_truth_assignments([mgr.Not(p)]) == 0
+            with pytest.raises(ValueError, match="not in target"):
+                session.count_truth_assignments([q])
 
 
 def workflow_cases(extended: bool) -> list:
@@ -176,13 +208,13 @@ def test_reduced_workflow(
     target.save(directory)
     loaded = TheoryCompiledTarget.load(directory, target_type, env=env)
     for container in (target, loaded):
-        assert container.atoms == atoms
+        assert set(container.atoms) == set(atoms)
         with QuerySession(container, engine_type) as session:
             assert session.is_satisfiable() == bool(expected)
             assert session.count_truth_assignments() == model_count
             assignments = list(session.enumerate_truth_assignments())
             for assignment in assignments:
-                assert tuple(assignment) == atoms
+                assert assignment.keys() == set(atoms)
                 assert all(type(value) is bool for value in assignment.values())
             models = [tuple(assignment[atom] for atom in atoms) for assignment in assignments]
             assert len(models) == len(set(models))
@@ -228,13 +260,13 @@ def test_extended_workflow(
     target.save(directory)
     loaded = TheoryCompiledTarget.load(directory, target_type, env=env)
     for container in (target, loaded):
-        assert container.atoms == atoms
+        assert set(container.atoms) == set(atoms)
         with QuerySession(container, engine_type) as session:
             assert session.is_valid() == valid
             assert session.count_truth_assignments() == len(expected)
             assignments = list(session.enumerate_truth_assignments())
             for assignment in assignments:
-                assert tuple(assignment) == atoms
+                assert assignment.keys() == set(atoms)
                 assert all(type(value) is bool for value in assignment.values())
             models = [tuple(assignment[atom] for atom in atoms) for assignment in assignments]
             assert len(models) == len(set(models))
@@ -282,13 +314,13 @@ def test_reduced_extra_atom_workflow(
     target.save(directory)
     loaded = TheoryCompiledTarget.load(directory, target_type, env=env)
     for container in (target, loaded):
-        assert container.atoms == declared_atoms
+        assert set(container.atoms) == set(declared_atoms)
         with QuerySession(container, engine_type) as session:
             assert session.is_satisfiable()
             assert session.count_truth_assignments() == len(expected)
             assignments = list(session.enumerate_truth_assignments())
             for assignment in assignments:
-                assert tuple(assignment) == declared_atoms
+                assert assignment.keys() == set(declared_atoms)
                 assert all(type(value) is bool for value in assignment.values())
             models = [tuple(assignment[atom] for atom in atoms) for assignment in assignments]
             assert len(models) == len(set(models))
@@ -324,13 +356,13 @@ def test_extended_extra_atom_workflow(
     target.save(directory)
     loaded = TheoryCompiledTarget.load(directory, target_type, env=env)
     for container in (target, loaded):
-        assert container.atoms == declared_atoms
+        assert set(container.atoms) == set(declared_atoms)
         with QuerySession(container, engine_type) as session:
             assert session.is_valid() == valid
             assert session.count_truth_assignments() == len(expected)
             assignments = list(session.enumerate_truth_assignments())
             for assignment in assignments:
-                assert tuple(assignment) == atoms
+                assert assignment.keys() == set(atoms)
                 assert all(type(value) is bool for value in assignment.values())
             models = [tuple(assignment[atom] for atom in atoms) for assignment in assignments]
             assert len(models) == len(set(models))

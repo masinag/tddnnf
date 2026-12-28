@@ -11,7 +11,7 @@ from pysmt.walkers import DagWalker, handles
 
 from tddnnf.compilation.compiler import PropCompiler
 from tddnnf.compilation.d4 import D4CompiledTarget
-from tddnnf.compilation.targets import DagSize, PropCompiledTarget
+from tddnnf.compilation.targets import DagSize, PropCompiledTarget, validated_ids
 from tddnnf.core.abstraction import Abstractor
 from tddnnf.core.persistence import read_metadata, saving_to, write_metadata
 from tddnnf.core.pysmt_utils import compilation_vocabulary
@@ -21,9 +21,27 @@ from tddnnf.core.stats_collector import StatsCollector
 class CuddCompiledTarget(PropCompiledTarget):
     """A propositionally compiled OBDD target backed by CUDD."""
 
-    def __init__(self, root: Function, manager: BDD) -> None:
+    def __init__(self, root: Function, atoms: Sequence[int]) -> None:
         self._root = root
-        self._manager = manager
+        self._atoms = validated_ids(atoms)
+        declared = {self.atom_id(name) for name in self.manager.vars}
+        if not declared.issuperset(self._atoms):
+            raise ValueError("Retained atoms must be declared in the CUDD manager")
+        if not root.support <= {self.var_name(i) for i in self._atoms}:
+            raise ValueError("BDD support must be contained in retained atoms")
+
+    @staticmethod
+    def var_name(atom: int) -> str:
+        return f"b{atom}"
+
+    @staticmethod
+    def atom_id(name: str) -> int:
+        return int(name[1:])
+
+    @property
+    def atoms(self) -> tuple[int, ...]:
+        """Retained abstraction IDs in current CUDD level order."""
+        return tuple(sorted(self._atoms, key=lambda i: self.manager.level_of_var(self.var_name(i))))
 
     @property
     def root(self) -> Function:
@@ -31,7 +49,7 @@ class CuddCompiledTarget(PropCompiledTarget):
 
     @property
     def manager(self) -> BDD:
-        return self._manager
+        return self.root.bdd
 
     def dag_size(self) -> DagSize:
         seen: set[int] = set()
@@ -53,9 +71,9 @@ class CuddCompiledTarget(PropCompiledTarget):
         return DagSize(vertices=int(self._root.dag_size), edges=edges)
 
     def to_d4target(self) -> D4CompiledTarget:
-        """Encode the signed BDD as d4 decisions over its support in CUDD level order."""
-        order = sorted(self.root.support, key=self.manager.level_of_var)
-        variable_ids = {name: index for index, name in enumerate(order, 1)}
+        """Encode the signed BDD as d4 decisions in CUDD level order."""
+        atoms = self.atoms
+        variable_ids = {self.var_name(atom): i for i, atom in enumerate(atoms, 1)}
         node_ids: dict[Function, int] = {}
         pending = [(self.root, False)]
         lines: list[str] = []
@@ -80,8 +98,7 @@ class CuddCompiledTarget(PropCompiledTarget):
                 lines.append(f"{source} {node_ids[low]} -{variable} 0")
                 lines.append(f"{source} {node_ids[high]} {variable} 0")
 
-        remapping = {int(name[1:]): index for name, index in variable_ids.items()}
-        return D4CompiledTarget("\n".join(lines) + "\n", len(order), remapping)
+        return D4CompiledTarget("\n".join(lines) + "\n", atoms)
 
     def save(self, directory: Path) -> None:
         with saving_to(directory) as temporary_directory:
@@ -93,8 +110,8 @@ class CuddCompiledTarget(PropCompiledTarget):
                 "obdd",
                 codec="dddmp-2.0",
                 files=["circuit.dddmp"],
-                var_count=len(order),
-                variable_order=order,
+                atoms=self.atoms,
+                variable_order=[self.atom_id(name) for name in order],
             )
 
     def to_pysmt(self, abstr: Abstractor, mgr: FormulaManager) -> FNode:
@@ -109,7 +126,7 @@ class CuddCompiledTarget(PropCompiledTarget):
             elif not expanded:
                 pending.extend(((node, True), (node.low, False), (node.high, False)))
             else:
-                atom = abstr.get_atom(int(node.var[1:]))
+                atom = abstr.get_atom(self.atom_id(node.var))
                 high, low = formulas[node.high], formulas[node.low]
                 result = mgr.Or(mgr.And(atom, high), mgr.And(mgr.Not(atom), low))
                 formulas[node] = mgr.Not(result) if node.negated else result
@@ -119,12 +136,15 @@ class CuddCompiledTarget(PropCompiledTarget):
     def load(cls, directory: Path) -> Self:
         directory = Path(directory)
         data = read_metadata(directory)
-        order = data["variable_order"]
+        order = validated_ids(data["variable_order"])
+        path = directory / "circuit.dddmp"
+        if not path.is_file():
+            raise FileNotFoundError(path)
         manager = BDD()
         manager.configure(reordering=False)
-        manager.declare(*order)
-        (root,) = manager.load(str(directory / "circuit.dddmp"))
-        return cls(root, manager)
+        manager.declare(*map(cls.var_name, order))
+        (root,) = manager.load(str(path))
+        return cls(root, data["atoms"])
 
 
 class CuddWalker(DagWalker):
@@ -144,7 +164,7 @@ class CuddWalker(DagWalker):
             return None
         assert formula in self._abs, f"atom {formula} not pre-registered in abstractor"
         idx = self._abs.get_id(formula)
-        return self._mgr.var(f"b{idx}")
+        return self._mgr.var(CuddCompiledTarget.var_name(idx))
 
     @handles(*op.CONSTANTS)
     def walk_constant(self, formula: FNode, args: tuple[Function, ...], **kwargs: Any) -> Function | None:
@@ -160,7 +180,7 @@ class CuddWalker(DagWalker):
     def walk_theory_atom(self, formula: FNode, args: tuple, **kwargs: Any) -> Function:
         assert formula in self._abs, f"atom {formula} not pre-registered in abstractor"
         idx = self._abs.get_id(formula)
-        return self._mgr.var(f"b{idx}")
+        return self._mgr.var(CuddCompiledTarget.var_name(idx))
 
     def walk_not(self, formula: FNode, args: tuple[Function, ...], **kwargs: Any) -> Function:
         return ~args[0]
@@ -212,16 +232,16 @@ class CuddCompiler(PropCompiler[CuddCompiledTarget]):
             atoms = all_atoms
             mgr = BDD()
             for i in sorted(abstractor.get_id(atom) for atom in atoms):
-                mgr.declare(f"b{i}")
+                mgr.declare(CuddCompiledTarget.var_name(i))
             walker = CuddWalker(mgr, abstractor)
             root = walker.translate(phi)
             with stats.track_time("forget_time"):
-                universal = [f"b{abstractor.get_id(atom)}" for atom in forall_atoms]
-                existential = [f"b{abstractor.get_id(atom)}" for atom in exists_atoms]
+                universal = [CuddCompiledTarget.var_name(abstractor.get_id(atom)) for atom in forall_atoms]
+                existential = [CuddCompiledTarget.var_name(abstractor.get_id(atom)) for atom in exists_atoms]
                 if universal:
                     root = ~(~root).exist(*universal)
                 if existential:
                     root = root.exist(*existential)
             stats.log("n_atoms", len(atoms))
             stats.log("n_proj_vars", len(retained))
-            return CuddCompiledTarget(root, mgr)
+            return CuddCompiledTarget(root, [abstractor.get_id(atom) for atom in retained])

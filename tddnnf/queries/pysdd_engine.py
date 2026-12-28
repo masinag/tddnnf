@@ -18,11 +18,9 @@ class PySddEngine(QueryEngine[PySddCompiledTarget]):
         if not isinstance(theory_target.target, PySddCompiledTarget):
             raise TypeError("PySddEngine requires PySddCompiledTarget")
         self._target = theory_target.target
-        self._abstr = theory_target.abstr
-        self._atoms: tuple[FNode, ...] = theory_target.atoms
-        self._atom_set: set[FNode] = set(theory_target.atoms)
-        ids = {self._abstr.get_id(a) for a in self._atoms}
-        assert ids <= self._target.remapping.keys(), "SDD mapping must cover the target atoms"
+        self._atoms = theory_target.atoms
+        self._atom_set = set(self._atoms)
+        self._native_ids = {atom: i for i, atom in enumerate(self._atoms, 1)}
 
     def _condition_chain(self, lits: list[FNode], negate: bool = False, root: SddNode | None = None) -> SddNode:
         """Condition the SDD on the given literals, flipping each sign when negate is True.
@@ -32,7 +30,7 @@ class PySddEngine(QueryEngine[PySddCompiledTarget]):
         temp = self._target.root if root is None else root
         for lit in lits:
             atom = lit.arg(0) if lit.is_not() else lit
-            var_id = self._target.remapping[self._abstr.get_id(atom)]
+            var_id = self._native_ids[atom]
             sdd_lit = self._target.manager.literal(-var_id if lit.is_not() ^ negate else var_id)
             temp = temp.condition(sdd_lit)
             if temp.is_false():
@@ -75,10 +73,8 @@ class PySddEngine(QueryEngine[PySddCompiledTarget]):
         if root.is_false():
             return
         mgr = self._target.manager
-        atom_ids = {self._target.remapping[self._abstr.get_id(a)]: a for a in self._atoms}
-        # Forgotten variables are unconstrained; fix them to false to avoid duplicate assignments over target atoms.
-        for var_id in range(1, mgr.var_count() + 1):
-            if var_id not in atom_ids:
-                root = root & mgr.literal(-var_id)
+        # Fix forgotten variables to avoid duplicate assignments over retained atoms.
+        for var_id in range(len(self._atoms) + 1, mgr.var_count() + 1):
+            root = root & mgr.literal(-var_id)
         for assignment in root.models(vtree=mgr.vtree()):
-            yield {atom: assignment[var_id] == 1 for var_id, atom in atom_ids.items()}
+            yield {atom: assignment[var_id] == 1 for atom, var_id in self._native_ids.items()}

@@ -15,6 +15,16 @@ from tddnnf.core.persistence import read_json, saving_to
 from tddnnf.core.pysmt_utils import owns_dags
 
 
+def validated_ids(atoms: Sequence[int]) -> tuple[int, ...]:
+    """Converts to tuple a vocabulary of distinct positive abstraction IDs."""
+    if not isinstance(atoms, Sequence) or isinstance(atoms, (str, bytes)):
+        raise ValueError("Expected a sequence of atom IDs")
+    ids = tuple(atoms)
+    if any(type(i) is not int or i <= 0 for i in ids) or len(set(ids)) != len(ids):
+        raise ValueError("Atom IDs must be unique positive integers")
+    return ids
+
+
 @dataclass(frozen=True)
 class DagSize:
     """DAG size as vertices and edges."""
@@ -26,6 +36,14 @@ class DagSize:
 @runtime_checkable
 class PropCompiledTarget(Protocol):
     """A propositional formula compiled into some target language (d-DNNF, SDD, OBDD, ...)."""
+
+    @property
+    def atoms(self) -> tuple[int, ...]:
+        """Retained atoms in the target, i.e., those over which models are computed.
+
+        This includes also atoms absent from the DAG. The abstraction IDs of these atoms are returned, in backend order.
+        """
+        ...
 
     def dag_size(self) -> DagSize:
         """Return the size of the formula DAG."""
@@ -75,7 +93,6 @@ class TheoryCompiledTarget(Generic[T_Target]):
         self,
         target: T_Target,
         abstr: Abstractor,
-        atoms: Sequence[FNode],
         env: Environment | None = None,
     ) -> None:
         """Construct the SMT target.
@@ -83,15 +100,14 @@ class TheoryCompiledTarget(Generic[T_Target]):
         Args:
             target: The compiled Boolean abstraction.
             abstr: The mapping from nodes to IDs representing the abstractions.
-            atoms: The superset of atoms the target is built from.
             env: The PySMT environment owning the atoms.
         """
         self._target = target
         self._abstr = abstr
-        self._atoms = tuple(atoms)
         self._env = env if env is not None else get_env()
         assert owns_dags(self._env, abstr.id_to_atom.values()), "Abstraction must belong to the selected environment"
-        assert owns_dags(self._env, self._atoms), "Atoms must belong to the selected environment"
+        if not set(target.atoms) <= abstr.id_to_atom.keys():
+            raise ValueError("Abstraction must cover all retained atoms")
 
     @property
     def target(self) -> T_Target:
@@ -103,7 +119,8 @@ class TheoryCompiledTarget(Generic[T_Target]):
 
     @property
     def atoms(self) -> tuple[FNode, ...]:
-        return self._atoms
+        """Retained SMT atoms in the underlying backend order."""
+        return tuple(self.abstr.get_atom(i) for i in self.target.atoms)
 
     @property
     def env(self) -> Environment:
@@ -121,11 +138,7 @@ class TheoryCompiledTarget(Generic[T_Target]):
 
         with saving_to(directory) as temporary_directory:
             self.target.save(temporary_directory)
-            payload = {
-                "abstraction": self.abstr.to_dict(),
-                "atom_ids": [self.abstr.atom_to_id[a] for a in self.atoms],
-            }
-            (temporary_directory / "abstraction.json").write_text(json.dumps(payload, indent=2))
+            (temporary_directory / "abstraction.json").write_text(json.dumps(self.abstr.to_dict(), indent=2))
             data = read_json(temporary_directory / "metadata.json")
             data["files"].append("abstraction.json")
             (temporary_directory / "metadata.json").write_text(json.dumps(data, indent=2))
@@ -153,7 +166,5 @@ class TheoryCompiledTarget(Generic[T_Target]):
         directory = Path(directory)
         env = env if env is not None else get_env()
         target = target_type.load(directory)
-        payload = read_json(directory / "abstraction.json")
-        abstr = Abstractor.from_dict(payload["abstraction"], env=env)
-        atoms = [abstr.get_atom(i) for i in payload["atom_ids"]]
-        return cls(target, abstr, atoms=atoms, env=env)
+        abstr = Abstractor.from_dict(read_json(directory / "abstraction.json"), env=env)
+        return cls(target, abstr, env=env)

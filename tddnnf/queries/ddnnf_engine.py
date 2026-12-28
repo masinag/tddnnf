@@ -19,15 +19,10 @@ class GenericDdnnfEngine(QueryEngine[D4CompiledTarget]):
             raise TypeError(
                 f"theory_target.target must be an instance of D4CompiledTarget, {type(theory_target.target)} found"
             )
-        self._abstr = theory_target.abstr
-        self._atoms: tuple[FNode, ...] = theory_target.atoms
-        self._atom_set: set[FNode] = set(theory_target.atoms)
+        self._atoms = theory_target.atoms
+        self._atom_set = set(self._atoms)
+        self._native_ids = {atom: i for i, atom in enumerate(self._atoms, 1)}
         self._var_count = theory_target.target.var_count
-        self._remapping = theory_target.target.remapping
-        # Constant D4 circuits are intentionally unsupported: the concrete loaders reject them.
-        # Every atom of a non-constant target is mapped, even when absent from the DAG.
-        ids = {self._abstr.get_id(a) for a in self._atoms}
-        assert ids <= self._remapping.keys(), "D4 mapping must cover the target atoms"
 
     def _get_lits(self, lits: list[FNode], negate: bool = False) -> list[int]:
         """Convert the given list of literals to a list of signed IDs to condition the d-DNNF on, flipping each sign
@@ -38,8 +33,7 @@ class GenericDdnnfEngine(QueryEngine[D4CompiledTarget]):
         result: list[int] = []
         for lit in lits:
             atom = lit.arg(0) if lit.is_not() else lit
-            var_id = self._abstr.get_id(atom)
-            nnf_id = self._remapping[var_id]
+            nnf_id = self._native_ids[atom]
             result.append(-nnf_id if lit.is_not() ^ negate else nnf_id)
         return result
 
@@ -85,4 +79,4 @@ class GenericDdnnfEngine(QueryEngine[D4CompiledTarget]):
         raw = self._enumerate_truth_assignments()
         for model_lits in raw:
             assignment = {abs(lit): lit > 0 for lit in model_lits}
-            yield {a: assignment[self._remapping[self._abstr.get_id(a)]] for a in self._atoms}
+            yield {atom: assignment[i] for atom, i in self._native_ids.items()}
