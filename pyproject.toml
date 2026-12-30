@@ -11,7 +11,7 @@ dependencies = [
     "pysdd>=1.0.6",
     "dd>=0.6.0",
     "ddnnife>=0.1.0",
-    "tlemma-enum @ git+https://github.com/ecivini/tlemmas-enumeration.git@develop",
+    "tlemma-enum @ https://zenodo.org/records/24594964/files/tlemma-enum-1.0.0.zip",
     "cmake<4",
     "ninja>=1.13.2",
     "z3-solver>=5.4.1.0",

@@ -5,17 +5,8 @@ formulas in deterministic, decomposable negation normal form (d-DNNF) or some
 stricter forms, like ordered binary decision diagrams (OBDDs) or sentential
 decision diagrams (SDDs).
 
-The framework implements the following papers:
-
-[1]
-[G. Masina, E. Civini, M. Michelutti, G. Spallitta, and R. Sebastiani, "d-DNNF Modulo Theories: A General Framework for Polytime SMT Queries", SAT 2026](https://doi.org/10.4230/LIPIcs.SAT.2026.25).
-
-[2]
-[M. Michelutti, G. Masina, G. Spallitta, and R. Sebastiani. "Canonical Decision Diagrams Modulo Theories", ECAI 2024](https://doi.org/10.3233/FAIA241007).
-
 Theory-lemma enumeration is done using the
-[tlemma_enum](https://github.com/ecivini/tlemmas-enumeration/tree/develop)
-package.
+[tlemma_enum](https://doi.org/10.5281/zenodo.24594964) package.
 
 ## Overview
 
@@ -50,7 +41,7 @@ Where:
 - **IM** (implicant): determine if a cube theory-entails the formula.
 - **VA** (validity): determine if the formula is theory-valid.
 - **EQ** (equivalence): determine if two formulas are theory-equivalent.
-- **SE** (sentence entailment): determine if a formulas theory-entails another
+- **SE** (sentence entailment): determine if a formula theory-entails another
   formula.
 - **CT** (counting): count the number of theory-satisfiable truth assignments.
 - **ME** (model enumeration): enumerate all the theory-satisfiable truth
@@ -61,9 +52,10 @@ Where:
 The framework’s compilation and query interfaces operate on SMT formulas
 represented using [PySMT](https://github.com/pysmt/pysmt).
 
-The following example compiles an SMT formula into a theory-reduced d-DNNF using
-[d4](https://github.com/crillab/d4v2). Then, it runs satisfiability, clause
-entailment, and model-counting queries on the resulting d-DNNF using
+The following example compiles an SMT formula into theory-reduced and
+theory-extended d-DNNFs using [d4](https://github.com/crillab/d4v2). Then, it
+runs satisfiability, clause entailment, model-counting, validity, and implicant
+queries on the resulting d-DNNFs using
 [ddnnife](https://github.com/practical-kc/ddnnife).
 
 ```python
@@ -130,17 +122,13 @@ Is T-valid? False
 ((5.0 < x) & (5.0 < (x + y))) is T-implicant? True
 ```
 
-See the
-[`tlemma_enum`](https://github.com/ecivini/tlemmas-enumeration/tree/develop)
-repository for all available enumerators, enumeration strategies, configuration
-options, and alternatives.
+See the [`tlemma_enum`](https://doi.org/10.5281/zenodo.24594964) archive for all
+available enumerators, enumeration strategies, configuration options, and
+alternatives.
 
 See the [`examples/`](examples/) directory for more examples.
 
 ## Available components
-
-We refer to [ARCHITECTURE.md](ARCHITECTURE.md) for a more exhaustive explanation
-of the package structure, components and functionalities, and their interaction.
 
 ### Compilation backends
 
@@ -155,12 +143,12 @@ matching engine(s).
 
 ### Query backends
 
-| Representation | Compiler                                                                                                                           |                    Requirements |
-| :------------- | :--------------------------------------------------------------------------------------------------------------------------------- | ------------------------------: |
-| d-DNNF         | `DdnnifeEngine` interface for [ddnnife](https://github.com/practical-kc/ddnnife)                                                   |            installed by default |
-| d-DNNF         | `DecDnnfRsEngine` interface for [decdnnf_rs_py](https://github.com/crillab/decdnnf_rs_py)                                          | `pip install 'tddnnf[decdnnf]'` |
-| OBDD           | `CuddEngine` interface for [CUDD](https://web.archive.org/web/20180127051756/http://vlsi.colorado.edu/~fabio/CUDD/html/index.html) |            installed by default |
-| SDD            | `PySddEngine` interface for [PySDD](https://github.com/ML-KULeuven/PySDD)                                                          |            installed by default |
+| Representation | Engine                                                                                                                             |                   Requirements |
+| :------------- | :--------------------------------------------------------------------------------------------------------------------------------- | -----------------------------: |
+| d-DNNF         | `DdnnifeEngine` interface for [ddnnife](https://github.com/practical-kc/ddnnife)                                                   |           installed by default |
+| d-DNNF         | `DecDnnfRsEngine` interface for [decdnnf_rs_py](https://github.com/crillab/decdnnf_rs_py)                                          | [decdnnf extra](#installation) |
+| OBDD           | `CuddEngine` interface for [CUDD](https://web.archive.org/web/20180127051756/http://vlsi.colorado.edu/~fabio/CUDD/html/index.html) |           installed by default |
+| SDD            | `PySddEngine` interface for [PySDD](https://github.com/ML-KULeuven/PySDD)                                                          |           installed by default |
 
 For example, the above formula can be compiled into an SDD and queried via
 
@@ -168,7 +156,8 @@ For example, the above formula can be compiled into an SDD and queried via
 from tddnnf.compilation import PySddCompiler
 from tddnnf.queries import QuerySession, PySddEngine
 
-target = compilation.compile_treduced(PySddCompiler(), lemmas)
+with TheoryCompilation(phi) as compilation:
+    target = compilation.compile_treduced(PySddCompiler(), phi_lemmas)
 with QuerySession(target, PySddEngine) as queries:
     print(queries.count_truth_assignments())
 ```
@@ -176,10 +165,10 @@ with QuerySession(target, PySddEngine) as queries:
 ### Compilation methods
 
 The `TheoryCompilation` class is the entry point for compilation. It requires
-specifying the formula `phi` to be compiled, and the set `atoms` of atoms that
-used as the vocabulary for compilation and querying: `atoms` must be a superset
-of the set of atoms occurring the in the formula `phi` and in the subsequent
-queries.
+specifying the formula `phi` to be compiled. By default, `atoms` is the set of
+atoms occurring in the normalized formula `phi`. If supplied, `atoms` must be a
+superset of the set of atoms occurring in the formula `phi` and in the
+subsequent queries.
 
 `TheoryCompilation` provides two high-level methods for compiling theory-reduced
 and theory-extended d-DNNF formulas:
@@ -187,14 +176,14 @@ and theory-extended d-DNNF formulas:
 - `compile_treduced(compiler, lemmas)`;
 - `compile_textended(compiler, lemmas)`.
 
-Each method requires a propositional compiler class, and a suitable set of
+Each method requires a propositional compiler instance, and a suitable set of
 theory lemmas. For a correct result of the subsequent queries, the set of theory
 lemmas must match the [above](#overview) requirements. **Importantly**, the set
 of lemmas must rule out truth assignments over the whole `atoms` set, comprising
 also those atoms that do not occur in `phi` but only in subsequent queries. A
 convenient way to obtain such a set is by using the
-[`tlemma_enum`](https://github.com/ecivini/tlemmas-enumeration/tree/develop)
-package is by explicitly passing the atoms set as
+[`tlemma_enum`](https://doi.org/10.5281/zenodo.24594964) package and explicitly
+passing the atoms set as
 
 ```python
 enumerator.check_all_sat(compilation.phi, atoms=list(compilation.atoms))
@@ -211,8 +200,8 @@ for theory-extended compilation.
 ### Query operations
 
 The `QuerySession` is the entry point for queries. It requires specifying a
-compiled formula `theory_target` to be queries, and an propositional query
-engine class `engine_type` be instantiated and used for answering queries.
+compiled formula `theory_target` to be queried, and a propositional query engine
+class `engine_type` to be instantiated and used for answering queries.
 
 Since all the queries are performed at the propositional level, the correctness
 of the answers depends on the theory-reduction or theory-extension properties of
@@ -239,6 +228,7 @@ from the walkthrough above.
 ```python
 from pathlib import Path
 
+from pysmt.fnode import FNode
 from pysmt.shortcuts import And, read_smtlib, write_smtlib
 
 artifact_dir = Path("artifacts")
@@ -246,7 +236,7 @@ artifact_dir.mkdir(exist_ok=True)
 
 def save_lemmas(lemmas: list[FNode], lemmas_file: Path) -> None:
   """Save the enumerated lemmas as an SMT-LIB formula."""
-  write_smtlib(And(lemmas), lemmas_file)
+  write_smtlib(And(lemmas), str(lemmas_file))
 
 def load_lemmas(lemmas_file: Path) -> list[FNode]:
   """Load the SMT-LIB formula and recover the original lemma list."""
@@ -257,50 +247,51 @@ def load_lemmas(lemmas_file: Path) -> list[FNode]:
       loaded_lemmas = list(lemmas_formula.args())
   else:
       loaded_lemmas = [lemmas_formula]
+  return loaded_lemmas
 
 lemmas_file = artifact_dir / "lemmas.smt2"
-save_lemmas(lemmas, lemmas_file)
+save_lemmas(phi_lemmas, lemmas_file)
 loaded_lemmas = load_lemmas(lemmas_file)
 ```
 
 Similarly, one can save and load the compiled target.
 
 ```python
+from tddnnf import TheoryCompiledTarget
 from tddnnf.compilation.d4 import D4CompiledTarget
 
 target_dir = artifact_dir / "ddnnf"
 
-target.save(target_dir)
+tred_target.save(target_dir)
 loaded_target = TheoryCompiledTarget.load(target_dir, D4CompiledTarget)
 ```
 
 ## Installation
 
-The latest version of the package can be installed via
+Use Python 3.12 or later, [uv](https://docs.astral.sh/uv/) and Git. The commands
+below use Python 3.12 on Linux. Building MathSAT and D4 requires a C/C++
+toolchain, Python headers, GMP development libraries and curl.
+
+### Install directly from the ZIP
 
 ```bash
-pip install git+https://github.com/masinag/tddnnf.git
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install ./tddnnf-1.0.0.zip
 ```
 
-The framework internally uses the SMT solver MathSAT, which must be installed
-via:
+To include the optional GPLv3-licensed `decdnnf-rs-py` backend, use
+`uv pip install "tddnnf[decdnnf] @ file://$PWD/tddnnf-1.0.0.zip"`.
+
+### Install MathSAT and D4
+
+MathSAT can be used to enumerate theory lemmas via the `tlemma_enum` package. D4
+can be used to compile the formula into a d-DNNF.
 
 ```bash
 pysmt-install --msat
-```
-
-For d-DNNF compilation with [d4](https://github.com/crillab/d4v2), install the
-compiler with:
-
-```bash
+pysmt-install --check
 python -m tddnnf.install_bin --d4
-```
-
-The `DecDnnfRsEngine` backend is GPLv3-licensed and is therefore available only
-through the optional `decdnnf` extra:
-
-```bash
-pip install "tddnnf[decdnnf] @ git+https://github.com/masinag/tddnnf.git"
 ```
 
 Other compilers and queries are installed by default as python dependencies.
